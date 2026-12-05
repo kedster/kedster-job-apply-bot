@@ -7,8 +7,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "start": "node --env-file-if-exists=.env server.mjs",
     "apply": "node --env-file-if-exists=.env apply.mjs",
+    "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test demo.test.mjs tasks.test.mjs"
   },
   "dependencies": {

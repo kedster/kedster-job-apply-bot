@@ -1,93 +1,123 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import puppeteer from 'puppeteer'
 import { createApp } from './server.mjs'
-import { TaskManager, validateActions, validateUrl } from './tasks.mjs'
+import { greenhouseFields } from './greenhouse.mjs'
+import { TaskStore } from './tasks.mjs'
 
-const fakeLaunch = (calls) => () => ({
-  connected: true,
-  newPage: async () => {
-    let current = ''
-    return {
-    goto: async (url) => { current = url; calls.push(['goto', url]) },
-    url: () => current,
-    title: async () => 'Example job',
-    screenshot: async () => 'ZnJhbWU=',
-    isClosed: () => false,
-    close: async () => {}
-    }
-  },
-  close: async () => {}
-})
+// CI containers often lack the user namespaces Chrome's sandbox needs.
+const launch = () => puppeteer.launch({ headless: true, args: process.env.CI_NO_SANDBOX ? ['--no-sandbox'] : [] })
 
-async function setup(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'job-apply-tasks-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const calls = []
-  const manager = new TaskManager({ storePath: join(dir, 'tasks.json'), launch: fakeLaunch(calls) })
-  t.after(() => manager.close())
-  return { manager, calls, dir }
+const until = async (check, timeout = 20_000) => {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    const value = await check()
+    if (value) return value
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  throw new Error('Timed out waiting for condition.')
 }
 
-test('validation rejects unsafe URLs and bad action lists', () => {
-  assert.throws(() => validateUrl('http://example.com'))
-  assert.throws(() => validateUrl('file:///etc/passwd'))
-  assert.equal(validateUrl('http://127.0.0.1:8080/x'), 'http://127.0.0.1:8080/x')
-  assert.throws(() => validateActions(['fill'], 'https://example.com'))
-  assert.throws(() => validateActions(['open', 'explode'], 'https://example.com'))
-  assert.deepEqual(validateActions(undefined, 'https://example.com'), ['open', 'screenshot'])
-})
-
-test('queue runs tasks in order, persists them, and emits frames', async (t) => {
-  const { manager, calls, dir } = await setup(t)
-  const frames = []
-  manager.on('frame', (frame) => frames.push(frame))
-  await manager.add({ url: 'https://example.com/a' })
-  await manager.add({ url: 'https://example.com/b' })
-  await manager.runQueue()
-  assert.deepEqual(calls.map((c) => c[1]), ['https://example.com/a', 'https://example.com/b'])
-  assert.deepEqual(manager.tasks.map((task) => task.status), ['done', 'done'])
-  assert.ok(frames.length > 0)
-
-  const reloaded = new TaskManager({ storePath: join(dir, 'tasks.json') })
+test('TaskStore validates input and recovers interrupted tasks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-apply-store-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'tasks.json')
+  const store = new TaskStore(file)
+  await assert.rejects(store.create({ url: 'http://example.com/job' }), /HTTPS/)
+  await assert.rejects(store.create({ url: 'https://example.com', actions: [{ type: 'rm -rf' }] }), /Unknown action/)
+  const task = await store.create({ url: 'https://job-boards.greenhouse.io/acme/jobs/1' })
+  assert.deepEqual(task.actions.map((a) => a.type), ['open', 'fill', 'screenshot', 'submit'])
+  task.status = 'running'
+  const reloaded = new TaskStore(file)
+  await store.save()
   await reloaded.load()
-  assert.equal(reloaded.tasks.length, 2)
+  assert.equal(reloaded.list()[0].status, 'queued')
 })
 
-test('submit waits for approval and rejection fails the task', async (t) => {
-  const { manager } = await setup(t)
-  const task = await manager.add({ url: 'https://job-boards.greenhouse.io/x/jobs/1', actions: ['open', 'submit'] })
-  const running = manager.runTask(task.id)
-  while (manager.review?.taskId !== task.id) await new Promise((r) => setTimeout(r, 10))
-  assert.equal(task.status, 'review')
-  await manager.approve(task.id, false)
-  await running
-  assert.equal(task.status, 'failed')
-  assert.match(task.error, /not approved/)
-})
+test('workstation API runs a task row and waits for approval before submit', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-apply-app-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(join(dir, 'resume.txt'), 'Sample resume')
+  await writeFile(join(dir, 'profile.json'), JSON.stringify({
+    values: { firstName: 'Jordan', lastName: 'Example', email: 'jordan@example.com', resume: 'resume.txt' }
+  }))
 
-test('HTTP API adds tasks, guards host and content type', async (t) => {
-  const { manager } = await setup(t)
-  const server = createApp(manager)
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  t.after(() => server.close())
-  const base = `http://127.0.0.1:${server.address().port}`
-  const headers = { 'Content-Type': 'application/json' }
+  const board = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    res.end(req.url === '/thanks' ? '<h1 id="confirmation">Thanks</h1>' : `
+      <form action="/thanks" method="post">
+        <input id="first_name" required><input id="last_name" required>
+        <input id="email" type="email" required><input id="phone" type="tel">
+        <input id="resume" type="file" required>
+        <button type="submit">Submit</button>
+      </form>`)
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => board.close())
+  const jobUrl = `http://127.0.0.1:${board.address().port}/`
 
-  const created = await fetch(`${base}/api/tasks`, { method: 'POST', headers, body: JSON.stringify({ url: 'https://example.com/j' }) })
+  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath: join(dir, 'profile.json'), launch })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  const call = async (path, method = 'GET', body) => {
+    const res = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) })
+    return { status: res.status, body: await res.json() }
+  }
+
+  assert.equal((await call('/api')).status, 200)
+  assert.equal((await call('/api/tasks', 'POST', { url: 'ftp://nope' })).status, 400)
+  const html = await fetch(base + '/')
+  assert.match(await html.text(), /Workstation/)
+
+  const created = await call('/api/tasks', 'POST', {
+    url: jobUrl,
+    title: 'Demo',
+    actions: [
+      { type: 'open' },
+      { type: 'fill', fields: greenhouseFields },
+      { type: 'screenshot' },
+      { type: 'submit', successSelector: '#confirmation' }
+    ]
+  })
   assert.equal(created.status, 201)
-  const state = await (await fetch(`${base}/api/state`)).json()
-  assert.equal(state.tasks.length, 1)
+  const id = created.body.id
+  assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 409)
 
-  const bad = await fetch(`${base}/api/tasks`, { method: 'POST', headers, body: JSON.stringify({ url: 'http://example.com' }) })
-  assert.equal(bad.status, 400)
-  const noType = await fetch(`${base}/api/tasks`, { method: 'POST', body: '{}' })
-  assert.equal(noType.status, 415)
-  const crossOrigin = await fetch(`${base}/api/queue/stop`, { method: 'POST', headers: { ...headers, Origin: 'https://evil.example' }, body: '{}' })
-  assert.equal(crossOrigin.status, 403)
-  assert.equal((await fetch(`${base}/`)).status, 200)
+  assert.equal((await call(`/api/tasks/${id}/queue`, 'POST')).status, 202)
+  await until(async () => (await call(`/api/tasks/${id}`)).body.status === 'awaiting_approval')
+  const waiting = (await call(`/api/tasks/${id}`)).body
+  assert.deepEqual(waiting.pending, ['phone'])
+  assert.deepEqual(waiting.actions.map((a) => a.status), ['done', 'done', 'done', 'running'])
+  const frame = await fetch(base + '/api/frame.jpg')
+  assert.equal(frame.headers.get('content-type'), 'image/jpeg')
+
+  assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 200)
+  await until(async () => (await call(`/api/tasks/${id}`)).body.status === 'done')
+  assert.ok((await call('/api/logs')).body.some((l) => /confirmation appeared/.test(l.message)))
+})
+
+test('API rejects foreign hosts and cross-origin writes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-apply-sec-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath: join(dir, 'profile.json') })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const { port } = app.server.address()
+  const status = (headers, method = 'GET') => new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, path: '/api/tasks', method, headers }, (res) => { res.resume(); resolve(res.statusCode) })
+    req.on('error', reject)
+    req.end()
+  })
+  assert.equal(await status({ Host: 'evil.example' }), 403)
+  assert.equal(await status({ Origin: 'http://evil.example' }, 'POST'), 403)
+  assert.equal(await status({}), 200)
 })

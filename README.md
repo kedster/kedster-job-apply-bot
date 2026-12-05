@@ -27,16 +27,18 @@ npm run apply -- jobs/your-job.json
 
 Open the application form in Chrome and press Enter in the terminal to fill it. Review the result and finish any remaining questions in Chrome. Type `SUBMIT` to click the configured submit button. If the site uses a multi-step flow, embedded iframe, CAPTCHA, custom dropdown, or unsupported control, complete those steps in Chrome. Submit once and check the employer's confirmation before retrying.
 
-## Work station
+## Workstation (task queue and live browser)
 
-`npm start` serves a local dashboard at http://127.0.0.1:3000 (set `PORT` to change it). Task navigation sits on the right and the live Puppeteer view is on the left. Paste job URLs as tasks, choose the actions (`open`, `fill`, `screenshot`, `submit`), reorder them, then run one task or the whole queue in order. `fill` needs a Greenhouse URL or a `jobFile` from `jobs/`, plus `profile.json` (override with `PROFILE_PATH`). A `submit` action always pauses until you click Submit in the dashboard. Tasks persist in `data/tasks.json`.
+```sh
+npm start        # http://127.0.0.1:3000 (set PORT, PROFILE, DATA_FILE, HEADFUL=1 or CHROME_ARGS=--no-sandbox if needed)
+```
 
-The browser is headless and streamed as screenshots; set `HEADLESS=false` to also see a Chrome window. Set `BOT_NO_SANDBOX=1` only in containers where Chrome cannot start its sandbox. The server listens on localhost only and rejects foreign hosts and origins.
+Paste job URLs into the task list on the left, then run them one after another from the queue. The center shows the Puppeteer browser live, and the navigation rail on the right switches between the activity log, a task's action row (editable JSON), and API notes. Each task is an ordered row of actions: `open`, `fill`, `click`, `type`, `wait`, `screenshot`, `submit`. `fill` uses `profile.json` and the Greenhouse preset (or its own `fields` array); `submit` always pauses for your approval in the workstation. Tasks persist in `data/tasks.json`, and interrupted tasks return to the queue after a restart.
 
-Scripts and AI agents can use the same JSON API: `GET /api` lists the endpoints, `GET /api/state` returns the queue, and `GET /api/events` streams updates. The dashboard elements carry `data-testid` attributes.
+AI controllers can drive the same features over HTTP bound to localhost: `GET /api` describes the endpoints, `GET /api/state` returns tasks and logs, `GET /api/frame.jpg` returns the latest screenshot, `GET /api/events` streams events, and `POST /api/tasks`, `/api/tasks/:id/queue`, `/stop`, `/approve`, `/reject` and `/api/queue/start|pause` control work. Requests with a foreign Host or Origin header are rejected.
 
 ## Verification and upstream
 
-`npm test` runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
+`npm test` also covers the task store and workstation API. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
 
 The Greenhouse URL parser and sensitive-question classifier come from [Career Ops](https://github.com/career-ops-hq/career-ops). See [upstream sources and license](upstream/SOURCE.md).

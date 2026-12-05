@@ -3,209 +3,189 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Job Apply Bot · Work station</title>
+<title>Job Apply Workstation</title>
 <style>
-  :root { color-scheme: dark; --bg:#0d1117; --panel:#161b22; --line:#30363d; --text:#e6edf3; --muted:#8b949e; --accent:#58a6ff; --ok:#3fb950; --warn:#d29922; --bad:#f85149; }
+  :root { --bg:#0b0f17; --panel:#111827; --panel2:#182033; --line:#26314a; --text:#e6ebf5; --muted:#8a96b2; --accent:#6d8dff; --ok:#3ecf8e; --warn:#f5b94a; --err:#ff6b6b; }
   * { box-sizing: border-box; }
-  body { margin:0; height:100vh; display:grid; grid-template-columns:1fr 380px; grid-template-rows:auto 1fr; font:14px system-ui,sans-serif; background:var(--bg); color:var(--text); }
-  header { grid-column:1/-1; display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
-  header h1 { font-size:16px; margin:0; flex:1; }
-  button { font:inherit; color:var(--text); background:#21262d; border:1px solid var(--line); border-radius:6px; padding:6px 12px; cursor:pointer; }
-  button:hover:not(:disabled) { border-color:var(--accent); }
-  button:disabled { opacity:.5; cursor:default; }
-  button.primary { background:#238636; border-color:#2ea043; }
-  button.danger { background:#da3633; border-color:var(--bad); }
-  button.small { padding:2px 8px; font-size:12px; }
-  main { display:flex; flex-direction:column; min-width:0; min-height:0; padding:16px; gap:12px; }
-  #stage { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#010409; border:1px solid var(--line); border-radius:8px; position:relative; overflow:hidden; }
-  #frame { max-width:100%; max-height:100%; display:none; }
-  #placeholder { color:var(--muted); }
-  #live { position:absolute; top:8px; left:8px; padding:2px 8px; border-radius:999px; background:var(--panel); border:1px solid var(--line); font-size:12px; color:var(--muted); }
-  #live.on { color:var(--ok); }
-  #approval { display:none; align-items:center; gap:12px; padding:10px 14px; border:1px solid var(--warn); border-radius:8px; background:#2d2208; }
+  body { margin:0; height:100vh; display:grid; grid-template-columns:320px 1fr 200px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  aside, main { min-height:0; display:flex; flex-direction:column; }
+  aside { background:var(--panel); border-right:1px solid var(--line); }
+  #nav { border-right:0; border-left:1px solid var(--line); padding:16px 12px; gap:6px; }
+  h1 { font-size:15px; margin:0; padding:16px; border-bottom:1px solid var(--line); letter-spacing:.3px; }
+  h2 { font-size:12px; text-transform:uppercase; color:var(--muted); margin:0 0 8px; letter-spacing:.8px; }
+  button, input, select, textarea { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#0b0f17; font-weight:600; }
+  button.danger { color:var(--err); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  form#add { padding:12px; display:grid; gap:8px; border-bottom:1px solid var(--line); }
+  #tasks { list-style:none; margin:0; padding:8px; overflow:auto; flex:1; display:grid; gap:8px; align-content:start; }
+  .task { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px; cursor:pointer; }
+  .task.selected { border-color:var(--accent); }
+  .task .title { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .task .url { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:99px; background:#222c44; color:var(--muted); }
+  .badge.running { color:var(--accent); } .badge.done { color:var(--ok); } .badge.failed { color:var(--err); }
+  .badge.awaiting_approval, .badge.queued { color:var(--warn); }
+  .actions { display:flex; gap:4px; margin-top:8px; flex-wrap:wrap; }
+  .chip { font-size:11px; padding:1px 7px; border-radius:6px; border:1px solid var(--line); color:var(--muted); }
+  .chip.done { color:var(--ok); } .chip.running { color:var(--accent); } .chip.failed { color:var(--err); }
+  header.bar { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
+  #address { flex:1; color:var(--muted); font-family:ui-monospace,monospace; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:var(--bg); padding:6px 10px; border-radius:8px; }
+  #stage { flex:1; min-height:0; overflow:hidden; display:grid; place-items:center; background:#05070c; padding:12px; position:relative; }
+  #screen { max-width:100%; max-height:calc(100vh - 340px); object-fit:contain; border-radius:8px; border:1px solid var(--line); box-shadow:0 10px 40px #0008; }
+  #empty { color:var(--muted); }
+  #approval { display:none; position:absolute; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--warn); border-radius:12px; padding:12px 16px; gap:10px; align-items:center; box-shadow:0 10px 40px #000a; }
   #approval.show { display:flex; }
-  #approval span { flex:1; }
-  #log { height:140px; overflow:auto; margin:0; padding:8px 12px; background:var(--panel); border:1px solid var(--line); border-radius:8px; font:12px ui-monospace,monospace; color:var(--muted); white-space:pre-wrap; }
-  aside { display:flex; flex-direction:column; min-height:0; border-left:1px solid var(--line); background:var(--panel); }
-  nav { display:flex; border-bottom:1px solid var(--line); }
-  nav button { flex:1; border:0; border-radius:0; background:none; padding:10px; border-bottom:2px solid transparent; }
-  nav button[aria-selected=true] { border-bottom-color:var(--accent); color:var(--accent); }
-  section { flex:1; overflow:auto; padding:12px; }
-  section[hidden] { display:none; }
-  .toolbar { display:flex; gap:8px; margin-bottom:12px; }
-  .task { border:1px solid var(--line); border-radius:8px; padding:10px; margin-bottom:8px; background:var(--bg); }
-  .task.current { border-color:var(--accent); }
-  .task h3 { margin:0 0 4px; font-size:14px; word-break:break-word; }
-  .task .url { color:var(--muted); font-size:12px; word-break:break-all; }
-  .task .row { display:flex; gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center; }
-  .badge { padding:1px 8px; border-radius:999px; font-size:11px; border:1px solid var(--line); }
-  .badge.running { color:var(--accent); } .badge.done { color:var(--ok); } .badge.review { color:var(--warn); } .badge.failed { color:var(--bad); }
-  .err { color:var(--bad); font-size:12px; margin-top:4px; }
-  label { display:block; margin:10px 0 4px; color:var(--muted); }
-  input[type=text], input[type=url] { width:100%; padding:7px 9px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:6px; font:inherit; }
-  .checks label { display:inline-flex; gap:4px; align-items:center; margin:4px 12px 4px 0; color:var(--text); }
-  #message { color:var(--bad); min-height:1.2em; margin-top:8px; }
-  @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:auto auto 1fr; height:auto; } aside { border-left:0; } #stage { min-height:240px; } }
+  #panel { height:230px; border-top:1px solid var(--line); background:var(--panel); padding:10px 16px; overflow:auto; font-family:ui-monospace,monospace; font-size:12px; }
+  .log.warn { color:var(--warn); } .log.error { color:var(--err); } .log .t { color:var(--muted); }
+  #nav button { text-align:left; } #nav button[aria-selected=true] { border-color:var(--accent); color:var(--accent); }
+  #nav .spacer { flex:1; }
+  textarea { width:100%; height:150px; font-family:ui-monospace,monospace; font-size:12px; }
+  @media (max-width:900px) { body { grid-template-columns:1fr; grid-template-rows:auto 1fr auto; height:auto; } }
 </style>
 </head>
 <body>
-<header>
-  <h1>Job Apply Bot · Work station</h1>
-  <span id="queue-state" data-testid="queue-state" aria-live="polite">Idle</span>
-  <button id="run-queue" class="primary" data-testid="run-queue">Run queue</button>
-  <button id="stop-queue" class="danger" data-testid="stop-queue">Stop</button>
-</header>
-<main>
-  <div id="stage" role="region" aria-label="Live browser view" data-testid="workstation">
-    <span id="live">Offline</span>
-    <span id="placeholder">Run a task to watch the browser work.</span>
-    <img id="frame" alt="Live view of the automated browser" data-testid="frame">
-  </div>
-  <div id="approval" role="alert" data-testid="approval">
-    <span>Review the form above. Submit this application?</span>
-    <button id="approve" class="primary" data-testid="approve">Submit</button>
-    <button id="reject" data-testid="reject">Cancel</button>
-  </div>
-  <pre id="log" aria-label="Activity log" data-testid="log"></pre>
-</main>
-<aside>
-  <nav role="tablist" aria-label="Navigation">
-    <button role="tab" id="tab-tasks" aria-selected="true" data-tab="tasks">Tasks</button>
-    <button role="tab" id="tab-add" aria-selected="false" data-tab="add">Add task</button>
-    <button role="tab" id="tab-api" aria-selected="false" data-tab="api">API</button>
-  </nav>
-  <section id="tasks" role="tabpanel" aria-labelledby="tab-tasks" data-testid="task-list"></section>
-  <section id="add" role="tabpanel" aria-labelledby="tab-add" hidden>
-    <form id="add-form" data-testid="add-form">
-      <label for="url">Job URL</label>
-      <input id="url" name="url" type="url" required placeholder="https://job-boards.greenhouse.io/company/jobs/123">
-      <label for="title">Title (optional)</label>
-      <input id="title" name="title" type="text" maxlength="120">
-      <label for="jobFile">Job config in jobs/ (optional)</label>
-      <input id="jobFile" name="jobFile" type="text" placeholder="my-job.json">
-      <label>Actions, run in this order</label>
-      <div class="checks">
-        <label><input type="checkbox" name="actions" value="open" checked disabled> open</label>
-        <label><input type="checkbox" name="actions" value="fill"> fill</label>
-        <label><input type="checkbox" name="actions" value="screenshot" checked> screenshot</label>
-        <label><input type="checkbox" name="actions" value="submit"> submit (asks first)</label>
-      </div>
-      <p><button class="primary" type="submit">Add to queue</button></p>
-      <div id="message" role="status"></div>
-    </form>
-  </section>
-  <section id="api" role="tabpanel" aria-labelledby="tab-api" hidden>
-    <p>Everything here is available as JSON for scripts and AI agents.</p>
-    <pre id="api-doc" data-testid="api-doc"></pre>
-  </section>
+<aside id="tasks-pane" aria-label="Tasks">
+  <h1>Tasks</h1>
+  <form id="add" aria-label="Add task">
+    <input id="new-url" name="url" type="url" placeholder="Paste a job application URL" required aria-label="Job URL">
+    <input id="new-title" name="title" placeholder="Title (optional)" aria-label="Task title">
+    <button class="primary" type="submit" id="add-btn">Add task</button>
+  </form>
+  <ul id="tasks" aria-live="polite"></ul>
 </aside>
+
+<main aria-label="Workstation">
+  <header class="bar">
+    <strong>Workstation</strong>
+    <span id="address" data-testid="address">No page</span>
+    <button id="run-all" class="primary" aria-label="Run queue">Run queue</button>
+    <button id="pause" aria-label="Pause queue">Pause</button>
+  </header>
+  <div id="stage">
+    <span id="empty">Add a task and run it to watch the browser here.</span>
+    <img id="screen" alt="Live browser view" hidden>
+    <div id="approval" role="alertdialog" aria-label="Approve submission">
+      <span>Review the form, then decide whether to submit.</span>
+      <button class="primary" id="approve">Approve submit</button>
+      <button class="danger" id="reject">Reject</button>
+    </div>
+  </div>
+  <div id="panel" role="log" aria-label="Panel"></div>
+</main>
+
+<aside id="nav" aria-label="Navigation" role="tablist">
+  <h2>Navigate</h2>
+  <button role="tab" data-view="logs" aria-selected="true">Activity log</button>
+  <button role="tab" data-view="task" aria-selected="false">Task actions</button>
+  <button role="tab" data-view="api" aria-selected="false">AI / API</button>
+  <div class="spacer"></div>
+  <span class="badge" id="runner-state">idle</span>
+</aside>
+
 <script>
 const $ = (id) => document.getElementById(id)
-let state = { tasks: [], queueActive: false, currentTaskId: null, awaitingApproval: null }
+let tasks = [], logs = [], runner = {}, selected = null, view = 'logs'
 
-async function api(method, path, body) {
-  const response = await fetch(path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    body: method === 'GET' ? undefined : JSON.stringify(body ?? {})
-  })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error || response.statusText)
+const api = async (path, method = 'GET', body) => {
+  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) { addLog({ time: new Date().toISOString(), level: 'error', message: data.error || res.statusText }); throw new Error(data.error) }
   return data
 }
-const act = (method, path, body) => api(method, path, body).catch((e) => appendLog(e.message))
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n }
+const act = (fn) => () => fn().catch(() => {})
 
-function appendLog(message) {
-  const log = $('log')
-  log.textContent += `${new Date().toLocaleTimeString()}  ${message}\n`
-  log.scrollTop = log.scrollHeight
-}
+function addLog(entry) { logs.push(entry); logs = logs.slice(-300); if (view === 'logs') renderPanel() }
 
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props)
-  node.append(...children)
-  return node
-}
-
-function render() {
-  $('queue-state').textContent = state.queueActive ? 'Queue running' : 'Idle'
-  $('run-queue').disabled = state.queueActive || Boolean(state.currentTaskId)
-  $('stop-queue').disabled = !state.queueActive && !state.currentTaskId
-  $('approval').classList.toggle('show', Boolean(state.awaitingApproval))
-  const list = $('tasks')
-  list.replaceChildren()
-  if (!state.tasks.length) list.append(el('p', { textContent: 'No tasks yet. Use "Add task" to paste a job URL.' }))
-  state.tasks.forEach((task, index) => {
-    const busy = task.id === state.currentTaskId
-    const button = (label, handler, disabled = false, cls = '') =>
-      el('button', { textContent: label, className: `small ${cls}`, disabled, onclick: handler })
-    list.append(el('article', { className: `task${busy ? ' current' : ''}`, 'data-testid': 'task', 'data-task-id': task.id, 'data-status': task.status },
-      el('h3', { textContent: task.title }),
-      el('div', { className: 'url', textContent: task.url }),
-      el('div', { className: 'row' },
-        el('span', { className: `badge ${task.status}`, textContent: task.status }),
-        el('span', { className: 'url', textContent: task.actions.join(' → ') })),
-      task.error ? el('div', { className: 'err', textContent: task.error }) : '',
-      el('div', { className: 'row' },
-        button('Run', () => act('POST', `/api/tasks/${task.id}/run`), Boolean(state.currentTaskId), 'primary'),
-        button('↑', () => act('POST', `/api/tasks/${task.id}/move`, { offset: -1 }), index === 0),
-        button('↓', () => act('POST', `/api/tasks/${task.id}/move`, { offset: 1 }), index === state.tasks.length - 1),
-        button('Remove', () => act('DELETE', `/api/tasks/${task.id}`), busy))))
-  })
-}
-
-function upsert(task) {
-  const index = state.tasks.findIndex((item) => item.id === task.id)
-  if (index < 0) state.tasks.push(task)
-  else state.tasks[index] = task
-  if (task.status === 'running') state.currentTaskId = task.id
-  else if (state.currentTaskId === task.id) state.currentTaskId = null
-  state.awaitingApproval = task.status === 'review' ? task.id : (state.awaitingApproval === task.id ? null : state.awaitingApproval)
-  render()
-}
-
-function connect() {
-  const events = new EventSource('/api/events')
-  events.addEventListener('state', (e) => { state = JSON.parse(e.data); render() })
-  events.addEventListener('task', (e) => upsert(JSON.parse(e.data)))
-  events.addEventListener('removed', (e) => { state.tasks = state.tasks.filter((t) => t.id !== JSON.parse(e.data).id); render() })
-  events.addEventListener('log', (e) => appendLog(JSON.parse(e.data).message))
-  events.addEventListener('frame', (e) => {
-    $('frame').src = `data:image/jpeg;base64,${JSON.parse(e.data).data}`
-    $('frame').style.display = 'block'
-    $('placeholder').style.display = 'none'
-  })
-  events.onopen = () => { $('live').textContent = 'Live'; $('live').classList.add('on') }
-  events.onerror = () => { $('live').textContent = 'Reconnecting…'; $('live').classList.remove('on') }
-}
-
-document.querySelectorAll('[data-tab]').forEach((tab) => tab.addEventListener('click', () => {
-  document.querySelectorAll('[data-tab]').forEach((t) => {
-    t.setAttribute('aria-selected', String(t === tab))
-    $(t.dataset.tab).hidden = t !== tab
-  })
-}))
-$('run-queue').onclick = () => act('POST', '/api/queue/run')
-$('stop-queue').onclick = () => act('POST', '/api/queue/stop')
-$('approve').onclick = () => act('POST', `/api/tasks/${state.awaitingApproval}/approve`, { approved: true })
-$('reject').onclick = () => act('POST', `/api/tasks/${state.awaitingApproval}/approve`, { approved: false })
-$('add-form').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  const form = new FormData(event.target)
-  const body = { url: form.get('url'), actions: ['open', ...form.getAll('actions')] }
-  for (const key of ['title', 'jobFile']) if (form.get(key)) body[key] = form.get(key)
-  try {
-    await api('POST', '/api/tasks', body)
-    event.target.reset()
-    $('message').textContent = ''
-    document.querySelector('[data-tab=tasks]').click()
-  } catch (error) {
-    $('message').textContent = error.message
+function renderTasks() {
+  const list = $('tasks'); list.replaceChildren()
+  for (const task of tasks) {
+    const busy = ['running', 'awaiting_approval'].includes(task.status)
+    const li = el('li', { className: 'task' + (task.id === selected ? ' selected' : '') })
+    li.dataset.taskId = task.id; li.dataset.status = task.status
+    li.onclick = () => { selected = task.id; renderTasks(); renderPanel() }
+    li.append(el('div', { className: 'title', textContent: task.title }), el('div', { className: 'url', textContent: task.url }))
+    const chips = el('div', { className: 'actions' })
+    for (const a of task.actions) chips.append(el('span', { className: 'chip ' + a.status, textContent: a.type, title: a.error || a.status }))
+    li.append(chips)
+    if (task.error) li.append(el('div', { className: 'url', style: 'color:var(--err)', textContent: task.error }))
+    if (task.pending?.length) li.append(el('div', { className: 'url', textContent: 'Review: ' + task.pending.join(', ') }))
+    const row = el('div', { className: 'row' }, el('span', { className: 'badge ' + task.status, textContent: task.status.replace('_', ' ') }))
+    const run = el('button', { textContent: 'Queue', disabled: busy || task.status === 'queued' })
+    run.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}/queue`, 'POST'))() }
+    const stop = el('button', { textContent: 'Stop', disabled: !busy && task.status !== 'queued' })
+    stop.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}/stop`, 'POST'))() }
+    const del = el('button', { className: 'danger', textContent: 'Delete', disabled: busy })
+    del.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}`, 'DELETE'))() }
+    row.append(run, stop, del); li.append(row); list.append(li)
   }
-})
-api('GET', '/api').then((doc) => { $('api-doc').textContent = JSON.stringify(doc, null, 2) })
-api('GET', '/api/state').then((s) => { state = s; render() })
-connect()
+  const waiting = tasks.some((t) => t.status === 'awaiting_approval')
+  $('approval').classList.toggle('show', waiting)
+}
+
+function renderPanel() {
+  const panel = $('panel'); panel.replaceChildren()
+  if (view === 'logs') {
+    for (const l of logs) panel.append(el('div', { className: 'log ' + l.level }, el('span', { className: 't', textContent: new Date(l.time).toLocaleTimeString() + ' ' }), l.message))
+    panel.scrollTop = panel.scrollHeight
+  } else if (view === 'task') {
+    const task = tasks.find((t) => t.id === selected)
+    if (!task) { panel.textContent = 'Select a task to edit its action row.'; return }
+    const area = el('textarea', { ariaLabel: 'Actions JSON', value: JSON.stringify(task.actions.map(({ id, status, error, ...a }) => a), null, 2) })
+    const save = el('button', { className: 'primary', textContent: 'Save actions' })
+    const msg = el('span', { className: 'badge' })
+    save.onclick = async () => { try { await api(`/api/tasks/${task.id}`, 'PATCH', { actions: JSON.parse(area.value) }); msg.textContent = 'Saved' } catch (e) { msg.textContent = e.message } }
+    panel.append(el('div', { textContent: 'Actions run top to bottom: open, fill, click, type, wait, screenshot, submit.' }), area, el('div', { className: 'row' }, save, msg))
+  } else {
+    panel.append(el('div', { textContent: 'Everything in this UI is available over HTTP on this machine. Describe: GET /api. State: GET /api/state. Live view: GET /api/frame.jpg. Events: GET /api/events (SSE). Submit actions always need POST /api/tasks/:id/approve.' }))
+  }
+}
+
+function renderRunner() {
+  $('runner-state').textContent = runner.paused ? 'paused' : runner.running ? 'running' : runner.queued?.length ? 'queued ' + runner.queued.length : 'idle'
+  $('address').textContent = runner.url || 'No page'
+}
+
+function showFrame(frame) {
+  $('screen').src = 'data:image/jpeg;base64,' + frame.data
+  $('screen').hidden = false; $('empty').hidden = true
+  if (frame.url) $('address').textContent = frame.url
+}
+
+$('add').onsubmit = (e) => {
+  e.preventDefault()
+  act(async () => { await api('/api/tasks', 'POST', { url: $('new-url').value, title: $('new-title').value || undefined }); $('add').reset() })()
+}
+$('run-all').onclick = act(() => api('/api/queue/start', 'POST'))
+$('pause').onclick = act(() => api('/api/queue/pause', 'POST'))
+$('approve').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status === 'awaiting_approval')?.id}/approve`, 'POST'))
+$('reject').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status === 'awaiting_approval')?.id}/reject`, 'POST'))
+for (const b of document.querySelectorAll('#nav [data-view]')) b.onclick = () => {
+  view = b.dataset.view
+  for (const o of document.querySelectorAll('#nav [data-view]')) o.setAttribute('aria-selected', o === b)
+  renderPanel()
+}
+
+async function init() {
+  const state = await api('/api/state')
+  tasks = state.tasks; logs = state.logs; runner = state.runner
+  if (state.frame) showFrame(state.frame)
+  renderTasks(); renderPanel(); renderRunner()
+  const events = new EventSource('/api/events')
+  events.addEventListener('task', (e) => {
+    const task = JSON.parse(e.data)
+    if (task.removed) tasks = tasks.filter((t) => t.id !== task.id)
+    else { const i = tasks.findIndex((t) => t.id === task.id); if (i < 0) tasks.push(task); else tasks[i] = task }
+    renderTasks(); if (view === 'task') renderPanel()
+  })
+  events.addEventListener('state', (e) => { runner = JSON.parse(e.data); renderRunner() })
+  events.addEventListener('log', (e) => addLog(JSON.parse(e.data)))
+  events.addEventListener('frame', (e) => showFrame(JSON.parse(e.data)))
+}
+init()
 </script>
 </body>
 </html>
