@@ -27,6 +27,14 @@ npm run apply -- jobs/your-job.json
 
 Open the application form in Chrome and press Enter in the terminal to fill it. Review the result and finish any remaining questions in Chrome. Type `SUBMIT` to click the configured submit button. If the site uses a multi-step flow, embedded iframe, CAPTCHA, custom dropdown, or unsupported control, complete those steps in Chrome. Submit once and check the employer's confirmation before retrying.
 
+## Work station
+
+`npm start` serves a local dashboard at http://127.0.0.1:3000 (set `PORT` to change it). Task navigation sits on the right and the live Puppeteer view is on the left. Paste job URLs as tasks, choose the actions (`open`, `fill`, `screenshot`, `submit`), reorder them, then run one task or the whole queue in order. `fill` needs a Greenhouse URL or a `jobFile` from `jobs/`, plus `profile.json` (override with `PROFILE_PATH`). A `submit` action always pauses until you click Submit in the dashboard. Tasks persist in `data/tasks.json`.
+
+The browser is headless and streamed as screenshots; set `HEADLESS=false` to also see a Chrome window. Set `BOT_NO_SANDBOX=1` only in containers where Chrome cannot start its sandbox. The server listens on localhost only and rejects foreign hosts and origins.
+
+Scripts and AI agents can use the same JSON API: `GET /api` lists the endpoints, `GET /api/state` returns the queue, and `GET /api/events` streams updates. The dashboard elements carry `data-testid` attributes.
+
 ## Verification and upstream
 
 `npm test` runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
