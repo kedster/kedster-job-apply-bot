@@ -47,7 +47,9 @@ Click **View Job Funnel** on the dashboard. The modal is searchable, filters by 
 - **Queue**: select Ready jobs and queue up to 1,000 per run (the backend rejects more). Jobs run one at a time on the existing runner, and every submit still waits for your approval. One blocked or failed job never stops the rest of the batch. Progress persists in `data/funnel.json`.
 - **Submitted** is set only when a confirmation is detected (a configured `successSelector` or a confirmation message). If a submit was clicked but no confirmation appeared, or the run was interrupted after submit, the job is Needs Review and is never retried automatically; mark it submitted, or confirm it was not submitted before retrying. Failed jobs can be retried individually.
 
-API: `GET /api/funnel`, `POST /api/funnel/preview|import|jobs|review|run|retry|delete`, and `GET|PATCH|DELETE /api/funnel/jobs/:id` with `/review`, `/recheck`, `/stop`, `/answers` and `/resolve`. `GET /api` documents them.
+- **Auto collect**: `npm run collect -- <job-board-url> [max]` (or `POST /api/funnel/collect {url, maxJobs}`) opens the board in a persistent Chrome profile (`CHROME_PROFILE`, default `data/chrome-profile`; run once with `HEADFUL=1`/the CLI and sign in, the session is reused). It gathers the job links, opens each one to find the real application link (Greenhouse, Lever, Ashby, etc.), and imports them into the funnel with the usual link check and duplicate detection. The CLI prints a CSV you can import instead.
+
+API: `GET /api/funnel`, `POST /api/funnel/preview|import|collect|jobs|review|run|retry|delete`, and `GET|PATCH|DELETE /api/funnel/jobs/:id` with `/review`, `/recheck`, `/stop`, `/answers` and `/resolve`. `GET /api` documents them.
 
 ## Verification and upstream
 

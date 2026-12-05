@@ -1,10 +1,11 @@
+import { collectJobs, jobsToCsv } from './collector.mjs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Funnel, MAX_RUN, STAGES } from './funnel.mjs'
 import { Runner } from './runner.mjs'
-import { ACTION_TYPES, normalizeAction, TaskStore } from './tasks.mjs'
+import { ACTION_TYPES, assertHttpUrl, normalizeAction, TaskStore } from './tasks.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 256 * 1024
@@ -54,6 +55,7 @@ export const API_DESCRIPTION = {
     'GET /api/logs': 'Recent log entries.',
     'GET /api/funnel': 'Job funnel: jobs, counts by stage, stages, and the per-run limit.',
     'POST /api/funnel/preview': '{csv, validate?} parse a CSV (url column required; company, title, location, notes optional) and report row validation, duplicates, and link status.',
+    'POST /api/funnel/collect': '{url, maxJobs?} open a job board in the signed-in Chrome profile (CHROME_PROFILE), collect job links, follow each to the real application URL, and import them into the funnel.',
     'POST /api/funnel/import': '{csv, rows?} import every valid row (or only the listed row numbers).',
     'POST /api/funnel/jobs': '{url, company?, title?, location?, notes?} add one job and review it.',
     'GET|PATCH|DELETE /api/funnel/jobs/:id': 'Read, edit, or delete a funnel job. Changing the URL reruns validation and discovery.',
@@ -67,7 +69,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, headless = true, chromeArgs = [], draft, launch, checkLink, discover } = {}) {
+export async function createApp({ dataFile, profilePath, headless = true, chromeArgs = [], draft, launch, checkLink, discover, collect = collectJobs, chromeProfile } = {}) {
   const store = new TaskStore(dataFile)
   await store.load()
   const runner = new Runner(store, { profilePath, headless, chromeArgs, draft, launch })
@@ -107,6 +109,11 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
       if (path === '/api/funnel/import') {
         const body = await readBody(request, MAX_CSV_BODY)
         return send(response, 201, await funnel.importCsv(String(body.csv ?? ''), { rows: Array.isArray(body.rows) ? body.rows : undefined }))
+      }
+      if (path === '/api/funnel/collect') {
+        const body = await readBody(request)
+        const jobs = await collect(assertHttpUrl(body.url), { userDataDir: chromeProfile, headless, chromeArgs, maxJobs: body.maxJobs })
+        return send(response, 201, { collected: jobs.length, ...(await funnel.importCsv(jobsToCsv(jobs))) })
       }
       if (path === '/api/funnel/jobs') return send(response, 201, await funnel.create(await readBody(request)))
       if (path === '/api/funnel/delete') {
@@ -251,6 +258,7 @@ async function main() {
     dataFile: resolve(process.env.DATA_FILE ?? 'data/tasks.json'),
     profilePath: process.env.PROFILE ?? 'profile.json',
     headless: process.env.HEADFUL !== '1',
+    chromeProfile: process.env.CHROME_PROFILE ?? 'data/chrome-profile',
     chromeArgs: process.env.CHROME_ARGS?.split(' ').filter(Boolean)
   })
   app.server.listen(port, '127.0.0.1', () => {
