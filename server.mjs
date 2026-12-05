@@ -4,8 +4,14 @@ import { createServer } from 'node:http'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Funnel, MAX_RUN, STAGES } from './funnel.mjs'
+import { adviseTask, planTask, summarizePage, taskContext } from './master.mjs'
 import { Runner } from './runner.mjs'
-import { ACTION_TYPES, assertHttpUrl, normalizeAction, TaskStore } from './tasks.mjs'
+import { createFailureReporter } from './report.mjs'
+import { readSearchPreferences, searchGreenhouse } from './search.mjs'
+import { ACTION_TYPES, assertCorrectionEligible, assertHttpUrl, normalizeAction, TaskStore } from './tasks.mjs'
+import { TrainingStore } from './training.mjs'
+import { PageInventoryStore } from './page-inventory.mjs'
+import { FeedbackStore } from './feedback.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 256 * 1024
@@ -47,13 +53,23 @@ export const API_DESCRIPTION = {
     'GET /api/tasks': 'List tasks.',
     'POST /api/tasks': '{url, title?, actions?, autoQueue?} create a task. Default actions: open, fill, screenshot (+submit for Greenhouse).',
     'GET|PATCH|DELETE /api/tasks/:id': 'Read, edit (title, url, actions) or delete a task.',
+    'GET /api/tasks/:id/context': 'Privacy-minimized task context for the master helper.',
+    'GET|POST /api/tasks/:id/inventory': 'Read local page inventories, or capture the open page for this task.',
+    'GET|POST /api/tasks/:id/feedback': 'Read or manage local feedback notes for this task and opted-in site matches.',
+    'POST /api/tasks/:id/validation': 'Inspect visible fields on the current task page without changing it.',
+    'GET|POST /api/tasks/:id/correction': 'Scan a stopped task page, or save a selected text correction and rerun to review.',
+    'POST /api/tasks/:id/train': 'Inspect a stopped task page and manually correct supported fields; optionally save a local reusable answer.',
+    'POST /api/tasks/:id/advise': 'Get an AI recommendation; does not execute actions.',
     'POST /api/tasks/:id/actions': 'Append one action, e.g. {type:"click", selector:"#next"}.',
     'POST /api/tasks/:id/queue': 'Put the task in the run queue.',
     'POST /api/tasks/:id/stop': 'Stop a running task or dequeue a queued one.',
     'POST /api/tasks/:id/approve | reject': 'Resolve a pending submit action.',
     'POST /api/queue/start | pause': 'Start or pause the sequential queue.',
     'GET /api/logs': 'Recent log entries.',
+    'GET /api/job-search/preferences': 'Read optional jobSearch preferences from the local profile.',
+    'POST /api/job-search': '{boards, titles?, locations?, remoteOnly?} search Greenhouse boards; filters are applied locally.',
     'GET /api/funnel': 'Job funnel: jobs, counts by stage, stages, and the per-run limit.',
+    'GET /api/funnel/resumes': 'Configured local resume options and file availability.',
     'POST /api/funnel/preview': '{csv, validate?} parse a CSV (url column required; company, title, location, notes optional) and report row validation, duplicates, and link status.',
     'POST /api/funnel/collect': '{url, maxJobs?} open a job board in the signed-in Chrome profile (CHROME_PROFILE), collect job links, follow each to the real application URL, and import them into the funnel.',
     'POST /api/funnel/import': '{csv, rows?} import every valid row (or only the listed row numbers).',
@@ -69,10 +85,15 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, headless = true, chromeArgs = [], draft, launch, checkLink, discover, collect = collectJobs, chromeProfile } = {}) {
+export async function createApp({ dataFile, profilePath, headless = true, chromeArgs = [], draft, launch, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask } = {}) {
   const store = new TaskStore(dataFile)
   await store.load()
-  const runner = new Runner(store, { profilePath, headless, chromeArgs, draft, launch })
+  const training = new TrainingStore(dataFile && resolve(dirname(dataFile), 'training.json'))
+  await training.load()
+  const feedback = new FeedbackStore(dataFile && resolve(dirname(dataFile), 'feedback.json'))
+  await feedback.load()
+  const inventories = new PageInventoryStore(dataFile && resolve(dirname(dataFile), 'page-inventories'))
+  const runner = new Runner(store, { profilePath, headless, chromeArgs, draft, launch, aiAssist, planner, reportFailure, training, inventories, feedback })
   const clients = new Set()
   const broadcast = (event, data) => {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
@@ -100,6 +121,7 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
 
   async function funnelRoute(request, response, method, path) {
     if (method === 'GET' && path === '/api/funnel') return send(response, 200, funnelState())
+    if (method === 'GET' && path === '/api/funnel/resumes') return send(response, 200, await funnel.resumeOptions())
     if (method === 'POST') {
       const bulk = { '/api/funnel/review': (body) => funnel.reviewMany(body.ids), '/api/funnel/run': (body) => funnel.run(body.ids), '/api/funnel/retry': (body) => funnel.retry(body.ids, body) }
       if (path === '/api/funnel/preview') {
@@ -159,6 +181,12 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
       return send(response, 200, { tasks: store.list(), runner: runner.state(), logs: runner.logs.slice(-100), frame: runner.lastFrame })
     }
     if (method === 'GET' && path === '/api/logs') return send(response, 200, runner.logs)
+    if (method === 'GET' && path === '/api/job-search/preferences') {
+      return send(response, 200, await readSearchPreferences(profilePath ?? 'profile.json'))
+    }
+    if (method === 'POST' && path === '/api/job-search') {
+      return send(response, 200, await searchJobs(await readBody(request)))
+    }
     if (method === 'GET' && path === '/api/frame.jpg') {
       if (!runner.lastFrame) return send(response, 404, { error: 'No frame yet.' })
       return send(response, 200, Buffer.from(runner.lastFrame.data, 'base64'), 'image/jpeg')
@@ -190,6 +218,68 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
     const match = path.match(/^\/api\/tasks\/([0-9a-f-]{36})(?:\/([a-z]+))?$/)
     if (match) {
       const [, id, verb] = match
+      if (verb === 'correction') {
+        const task = store.get(id)
+        assertCorrectionEligible(task)
+        if (method === 'GET') return send(response, 200, await runner.correctionFields(id))
+        if (method === 'POST') {
+          if (feedback.pendingCategories(task).length) {
+            throw Object.assign(new Error('Resolve outstanding feedback notes before rerunning.'), { status: 409 })
+          }
+          const body = await readBody(request)
+          const correction = { ...await runner.selectCorrection(id, body.token, body.number, body.value), taskUrl: task.url }
+          const queued = await store.queueCorrection(id, correction)
+          runner.start()
+          return send(response, 202, queued)
+        }
+      }
+      if (verb === 'feedback') {
+        const task = store.get(id)
+        if (method === 'GET') return send(response, 200, feedback.forTask(task))
+        if (method === 'POST') {
+          const body = await readBody(request)
+          if (body.operation === 'add') await feedback.add(task, body)
+          else await feedback.update(task, body.id, body.operation)
+          return send(response, 200, feedback.forTask(task))
+        }
+      }
+      if (verb === 'inventory') {
+        store.get(id)
+        if (method === 'GET') return send(response, 200, await runner.pageInventories.get(id))
+        if (method === 'POST') return send(response, 200, await runner.capturePage(id))
+      }
+      if (verb === 'validation' && method === 'POST') {
+        store.get(id)
+        return send(response, 200, await runner.validatePage(id))
+      }
+      if (verb === 'train' && method === 'POST') {
+        const body = await readBody(request)
+        if (body.operation === 'frame') return send(response, 200, await runner.trainingFrame(id))
+        if (body.operation === 'select') return send(response, 200, await runner.selectTrainingField(id, body.x, body.y, body.frameToken))
+        if (body.operation === 'apply') return send(response, 200, await runner.applyTraining(id, body.token, body.value, body.save))
+        if (body.operation === 'forget') {
+          await runner.forgetTraining(id, body.token)
+          return send(response, 200, { ok: true })
+        }
+        throw new Error('Unknown training operation.')
+      }
+      if (verb === 'context' && method === 'GET') {
+        const task = store.get(id)
+        return send(response, 200, taskContext(task, runner.state(), summarizePage(await runner.pageInventories.get(id)), feedback.pendingCategories(task)))
+      }
+      if (verb === 'advise' && method === 'POST') {
+        const task = store.get(id)
+        const snapshot = JSON.stringify(task)
+        const feedbackRevision = feedback.revision
+        const page = summarizePage(await runner.pageInventories.get(id))
+        const result = await adviseTask(task, runner.state(), masterPlanner, page, feedback.pendingCategories(task))
+        const current = store.get(id)
+        const context = taskContext(current, runner.state(), summarizePage(await runner.pageInventories.get(id)), feedback.pendingCategories(current))
+        if (feedback.revision !== feedbackRevision || JSON.stringify(current) !== snapshot || JSON.stringify(context) !== JSON.stringify(result.context)) {
+          throw Object.assign(new Error('Task changed while the master was planning; request a new recommendation.'), { status: 409 })
+        }
+        return send(response, 200, { ...result, context })
+      }
       if (!verb && method === 'GET') return send(response, 200, store.get(id))
       if (!verb && method === 'PATCH') return send(response, 200, await store.update(id, await readBody(request)))
       if (!verb && method === 'DELETE') {
@@ -259,6 +349,8 @@ async function main() {
     profilePath: process.env.PROFILE ?? 'profile.json',
     headless: process.env.HEADFUL !== '1',
     chromeProfile: process.env.CHROME_PROFILE ?? 'data/chrome-profile',
+    aiAssist: process.env.AI_ASSIST === '1',
+    reportFailure: createFailureReporter(process.env.GITHUB_ERROR_REPORT_REPO),
     chromeArgs: process.env.CHROME_ARGS?.split(' ').filter(Boolean)
   })
   app.server.listen(port, '127.0.0.1', () => {

@@ -8,6 +8,7 @@ import test from 'node:test'
 import puppeteer from 'puppeteer'
 import { classifyResponse, extractPosting, fromGreenhouse } from './discovery.mjs'
 import { Funnel, MAX_RUN, missingInfo, parseCsv, parseJobsCsv, urlKey } from './funnel.mjs'
+import { searchGreenhouse } from './search.mjs'
 import { createApp } from './server.mjs'
 import { TaskStore } from './tasks.mjs'
 
@@ -41,6 +42,77 @@ const form = (extra = '') => `
   </form>`
 
 const question = '<label for="q1">Are you authorized to work in the US?</label><input id="q1" required>'
+
+test('Greenhouse search filters locally, ranks title matches, and reports board errors', async () => {
+  const requests = []
+  const fetchImpl = async (url) => {
+    requests.push(url)
+    if (url.includes('/bad/')) return new Response('', { status: 404 })
+    return Response.json({ jobs: [
+      { id: 1, title: 'Data Engineer', location: { name: 'Remote, US' } },
+      { id: 2, title: 'Data Engineer Manager', location: { name: 'Remote, US' } },
+      { id: 3, title: 'Data Engineer', location: { name: 'Chicago' } },
+      { id: 4, title: 'Accountant', location: { name: 'Remote, US' } },
+      null
+    ] })
+  }
+  const result = await searchGreenhouse({
+    boards: ['acme', 'bad'], titles: ['data engineer', 'manager'], locations: ['US'], remoteOnly: true
+  }, { fetchImpl })
+  assert.deepEqual(result.jobs.map((job) => job.title), ['Data Engineer Manager', 'Data Engineer'])
+  assert.equal(result.total, 2)
+  assert.equal(result.jobs[0].url, 'https://job-boards.greenhouse.io/acme/jobs/2')
+  assert.deepEqual(result.errors, [{ board: 'bad', error: 'HTTP 404' }])
+  assert.ok(requests.every((url) => !url.includes('engineer') && !url.includes('US')))
+  await assert.rejects(searchGreenhouse({ boards: ['../invalid'] }, { fetchImpl }), /Board names/)
+})
+
+test('funnel search reads preferences and adds only a user-selected result', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-search-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(join(dir, 'engineering.pdf'), 'resume')
+  await writeFile(profilePath, JSON.stringify({
+    values: { email: 'private@example.test' },
+    jobSearch: { boards: ['acme'], titles: ['engineer'], locations: ['remote'], remoteOnly: true },
+    resumes: [{ id: 'engineering', label: 'Engineering', path: 'engineering.pdf', titleKeywords: ['engineer'] }]
+  }))
+  const app = await createApp({
+    profilePath, launch,
+    searchJobs: (input) => searchGreenhouse(input, { fetchImpl: async () => Response.json({
+      jobs: [{ id: 1, title: 'Engineer', location: { name: 'Remote' } }]
+    }) }),
+    checkLink: async () => ({ status: 'valid', detail: 'fixture' }),
+    discover: async () => ({ company: 'Acme', title: 'Engineer', location: 'Remote', questions: [], unknown: [] })
+  })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const browser = await launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.goto(`http://127.0.0.1:${app.server.address().port}/`)
+  await page.click('#open-funnel')
+  await page.click('#f-find')
+  await page.waitForSelector('[aria-label="Job title keywords (comma-separated)"]')
+  assert.equal(await page.$eval('[aria-label="Job title keywords (comma-separated)"]', (input) => input.value), 'engineer')
+  await page.click('#f-body button[type=submit]')
+  await page.waitForFunction(() => [...document.querySelectorAll('#f-body button')].some((button) => button.textContent === 'Add to funnel'))
+  assert.equal(app.funnel.list().length, 0)
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Add to funnel').click())
+  await until(() => app.funnel.list().length === 1)
+  assert.equal(app.funnel.list()[0].url, 'https://job-boards.greenhouse.io/acme/jobs/1')
+  assert.equal(app.store.list().length, 0)
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Back to jobs').click())
+  await page.waitForFunction(() => [...document.querySelectorAll('#f-body button')].some((button) => button.textContent === 'Details'))
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Details').click())
+  await page.waitForSelector('select[aria-label="Resume"]')
+  assert.match(await page.$eval('select[aria-label="Resume"] option[value="engineering"]', (option) => option.textContent), /suggested/)
+  assert.equal(await page.$eval('select[aria-label="Resume"]', (select) => select.value), '')
+  await page.select('select[aria-label="Resume"]', 'engineering')
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Save changes').click())
+  await until(() => app.funnel.list()[0].resumeId === 'engineering')
+})
 
 test('CSV parsing handles quotes, blank lines, and column aliases', () => {
   assert.deepEqual(parseCsv('a,"b,""c""",d\r\n1,2,3\n'), [['a', 'b,"c"', 'd'], ['1', '2', '3']])
@@ -105,6 +177,46 @@ test('missingInfo compares questions with profile, saved, and per-job answers', 
   assert.deepEqual(missingInfo(job, { values: { email: 'a@b.c' } }), [])
 })
 
+test('resume selection checks local files and queues the chosen variant', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-resumes-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(join(dir, 'data.pdf'), 'data resume')
+  await writeFile(profilePath, JSON.stringify({
+    values: { resume: 'missing.pdf' },
+    resumes: [
+      { id: 'data', label: 'Data', path: 'data.pdf', titleKeywords: ['analyst'] },
+      { id: 'missing', label: 'Unavailable', path: 'missing.pdf' }
+    ]
+  }))
+  const tasks = new TaskStore()
+  const funnel = new Funnel({
+    tasks, profilePath,
+    checkLink: async () => ({ status: 'valid', detail: 'fixture' }),
+    discover: async () => ({
+      company: 'Acme', title: 'Analyst', location: 'Remote',
+      questions: [{ key: 'resume', label: 'Resume', required: true, type: 'file', selector: '#resume', profileKey: 'resume' }]
+    })
+  })
+  const job = await funnel.create({ url: 'https://example.test/job' }, { review: false })
+  await funnel.review(job.id)
+  assert.equal(job.stage, 'Needs Information')
+  assert.match(job.missing[0].label, /file not found/)
+  assert.deepEqual((await funnel.resumeOptions()).map(({ id, available }) => [id, available]), [['data', true], ['missing', false]])
+  await assert.rejects(funnel.update(job.id, { resumeId: 'unknown' }), /not in the profile/)
+  await funnel.update(job.id, { resumeId: 'data' })
+  assert.equal(job.stage, 'Ready')
+  await funnel.run([job.id])
+  assert.equal(tasks.list()[0].actions.find((action) => action.type === 'fill').values.resume, 'data.pdf')
+
+  const other = await funnel.create({ url: 'https://example.test/other' }, { review: false })
+  await funnel.review(other.id)
+  await funnel.update(other.id, { resumeId: 'data' })
+  await rm(join(dir, 'data.pdf'))
+  await assert.rejects(funnel.run([other.id]), /not ready/i)
+  assert.equal(tasks.list().length, 1)
+})
+
 test('the backend queues 1,000 ready jobs and rejects 1,001', async () => {
   const tasks = new TaskStore()
   let started = 0
@@ -158,8 +270,10 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   const dir = await mkdtemp(join(tmpdir(), 'job-funnel-app-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await writeFile(join(dir, 'resume.txt'), 'Sample resume')
+  await writeFile(join(dir, 'selected.txt'), 'Selected resume')
   await writeFile(join(dir, 'profile.json'), JSON.stringify({
-    values: { firstName: 'Jordan', lastName: 'Example', email: 'jordan@example.com', resume: 'resume.txt' }
+    values: { firstName: 'Jordan', lastName: 'Example', email: 'jordan@example.com', resume: 'resume.txt' },
+    resumes: [{ id: 'selected', label: 'Selected', path: 'selected.txt', titleKeywords: ['developer'] }]
   }))
 
   const submissions = []
@@ -234,6 +348,7 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   assert.equal(ok.company, 'Acme')
   assert.equal(ok.discovery.sourceUrl, `${origin}/job/ok`)
   assert.deepEqual(ok.discovery.responsibilities, ['Build reports'])
+  assert.equal((await call(`/api/funnel/jobs/${ok.id}`, 'PATCH', { resumeId: 'selected' })).body.resumeId, 'selected')
   const needs = jobs.Analyst
   assert.equal(needs.stage, 'Needs Information')
   assert.deepEqual(needs.missing.map((m) => m.label), ['Are you authorized to work in the US?'])
@@ -281,6 +396,7 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
     if (waiting) {
       if (!rejected && waiting.url === ok.url) {
         rejected = true
+        assert.equal(await app.runner.page.$eval('#resume', (input) => input.files[0].name), 'selected.txt')
         await call(`/api/tasks/${waiting.id}/reject`, 'POST')
       } else await call(`/api/tasks/${waiting.id}/approve`, 'POST')
     }
@@ -296,7 +412,8 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
 
   // Retry only the failed job; completed applications are not resubmitted.
   assert.equal((await call('/api/funnel/retry', 'POST', { ids: [needs.id] })).status, 409)
-  assert.equal((await call('/api/funnel/retry', 'POST', { ids: [ok.id] })).status, 202)
+  const retried = await call('/api/funnel/retry', 'POST', { ids: [ok.id] })
+  assert.equal(retried.status, 202, retried.body.error)
   await until(async () => {
     const waiting = (await call('/api/tasks')).body.find((task) => task.status === 'awaiting_approval')
     if (waiting) await call(`/api/tasks/${waiting.id}/approve`, 'POST')

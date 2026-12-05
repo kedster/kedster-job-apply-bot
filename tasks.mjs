@@ -7,6 +7,16 @@ import { parseGreenhouse } from './greenhouse.mjs'
 export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'submit']
 export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'done', 'failed', 'cancelled']
 
+export function assertCorrectionEligible(task) {
+  const types = task.actions.map((action) => action.type).join(',')
+  if (task.status !== 'failed' || task.submitAttempted ||
+      !['open,fill,submit', 'open,fill,screenshot,submit'].includes(types) ||
+      task.actions.at(-1).status !== 'failed' ||
+      task.actions[1].fields?.some((field) => field?.question)) {
+    throw Object.assign(new Error('This task cannot be safely rerun with a correction. Review it manually.'), { status: 409 })
+  }
+}
+
 export function assertHttpUrl(value) {
   if (typeof value !== 'string' || !URL.canParse(value)) throw new Error('A valid url is required.')
   const url = new URL(value)
@@ -72,6 +82,7 @@ export class TaskStore extends EventEmitter {
     super()
     this.file = file
     this.tasks = []
+    this.writeTail = Promise.resolve()
   }
 
   async load() {
@@ -98,10 +109,16 @@ export class TaskStore extends EventEmitter {
 
   async save() {
     if (!this.file) return
-    await mkdir(dirname(this.file), { recursive: true })
-    const temp = `${this.file}.tmp`
-    await writeFile(temp, JSON.stringify(this.tasks, null, 2))
-    await rename(temp, this.file)
+    const contents = JSON.stringify(this.tasks, null, 2)
+    const write = this.writeTail.then(async () => {
+      await mkdir(dirname(this.file), { recursive: true })
+      const temp = `${this.file}.tmp`
+      await writeFile(temp, contents)
+      await rename(temp, this.file)
+    })
+    // Each caller receives its own error; a failed write must not block later saves.
+    this.writeTail = write.then(() => undefined, () => undefined)
+    return write
   }
 
   #changed(task) {
@@ -185,6 +202,7 @@ export class TaskStore extends EventEmitter {
   async enqueue(id) {
     const task = this.get(id)
     if (task.status === 'running' || task.status === 'awaiting_approval') return task
+    if (task.submitAttempted) throw Object.assign(new Error('Submission may already have occurred. Verify its outcome before retrying.'), { status: 409 })
     for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
     if (task.actions.every((action) => action.status === 'done')) {
       for (const action of task.actions) action.status = 'pending'
@@ -192,6 +210,21 @@ export class TaskStore extends EventEmitter {
     task.status = 'queued'
     task.error = null
     task.updatedAt = new Date().toISOString()
+    await this.#changed(task)
+    return task
+  }
+
+  async queueCorrection(id, correction) {
+    const task = this.get(id)
+    assertCorrectionEligible(task)
+    const corrections = task.corrections ?? []
+    if (!Array.isArray(corrections)) throw new Error('Invalid task corrections.')
+    const remaining = corrections.filter((item) =>
+      item.label !== correction.label || item.tag !== correction.tag || item.type !== correction.type)
+    if (remaining.length >= 20) throw new Error('This task already has the maximum number of corrections.')
+    task.corrections = [...remaining, correction]
+    for (const action of task.actions) { action.status = 'pending'; delete action.error }
+    Object.assign(task, { status: 'queued', error: null, pending: [], updatedAt: new Date().toISOString() })
     await this.#changed(task)
     return task
   }

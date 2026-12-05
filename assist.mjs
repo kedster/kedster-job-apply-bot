@@ -1,0 +1,159 @@
+import { access } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
+import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
+
+const aliases = {
+  firstName: /^(first name|given name|given-name|first_name|firstname)$/,
+  lastName: /^(last name|family name|family-name|last_name|lastname|surname)$/,
+  email: /^(email|email address|e-mail|e-mail address)$/,
+  phone: /^(phone|phone number|telephone|tel|mobile|mobile number)$/,
+  resume: /^(resume|résumé|resume\/cv|cv|curriculum vitae)$/
+}
+
+function fieldInfo(input) {
+  if (input.disabled || input.readOnly || input.value) return null
+  const type = input.type.toLowerCase()
+  if (!['text', 'email', 'tel', 'file'].includes(type)) return null
+  return {
+    type,
+    labels: [
+      ...Array.from(input.labels ?? [], (label) => label.textContent),
+      input.getAttribute('aria-label'),
+      input.getAttribute('autocomplete'),
+      input.getAttribute('name'),
+      input.id
+    ].filter(Boolean)
+  }
+}
+
+export async function planFields(fields) {
+  const apiKey = process.env.OPENAI_API_KEY
+  if (!apiKey) throw new Error('Set OPENAI_API_KEY in .env to use AI-assisted form filling.')
+  const response = await fetch('https://api.openai.com/v1/responses', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(60_000),
+    body: JSON.stringify({
+      model: process.env.OPENAI_CHECK_MODEL || process.env.OPENAI_MODEL || 'gpt-4.1-mini',
+      instructions: 'Select the matching profile key for each field from its hints. Never invent keys. Omit uncertain fields.',
+      input: JSON.stringify(fields),
+      store: false,
+      text: { format: {
+        type: 'json_schema',
+        name: 'field_mapping',
+        strict: true,
+        schema: {
+          type: 'object',
+          properties: {
+            fields: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  index: { type: 'integer' },
+                  key: { type: 'string', enum: Object.keys(aliases) }
+                },
+                required: ['index', 'key'],
+                additionalProperties: false
+              }
+            }
+          },
+          required: ['fields'],
+          additionalProperties: false
+        }
+      } }
+    })
+  })
+  if (!response.ok) throw new Error(`OpenAI request failed (HTTP ${response.status}).`)
+  const result = await response.json()
+  const output = result.output?.flatMap((item) => item.content ?? [])
+    .find((item) => item.type === 'output_text')?.text
+  if (result.status !== 'completed' || !output) throw new Error('OpenAI did not return a completed field mapping.')
+  const parsed = JSON.parse(output)
+  if (!Array.isArray(parsed.fields)) throw new Error('OpenAI returned an invalid field mapping.')
+  return parsed.fields
+}
+
+async function applicationLink(page, origin) {
+  const links = await page.$$('a[href]')
+  try {
+    const targets = []
+    for (const link of links) {
+      if (!await link.isVisible()) continue
+      const { text, href } = await link.evaluate((node) => ({ text: node.textContent, href: node.href }))
+      if (!/^(apply|apply now|start application)$/i.test(text.trim())) continue
+      const target = new URL(href)
+      if (target.origin === origin && !target.username && !target.password &&
+          target.href.split('#')[0] !== page.url().split('#')[0]) targets.push(target.href)
+    }
+    return targets.length === 1 ? targets[0] : null
+  } finally {
+    await Promise.all(links.map((link) => link.dispose()))
+  }
+}
+
+export async function assistFill(page, profile, profilePath, planner = planFields, onNavigate = () => {}, allowNavigation = true, onPage = async () => {}) {
+  const origin = new URL(page.url()).origin
+  const elements = await page.$$('input')
+  try {
+    const candidates = []
+    for (const element of elements) {
+      if (!await element.isVisible()) continue
+      const info = await element.evaluate(fieldInfo)
+      if (!info || sensitiveCategory(info.labels.join(' '))) continue
+      const hints = Object.entries(aliases)
+        .filter(([key, pattern]) => (key === 'resume') === (info.type === 'file') &&
+          info.labels.some((label) => pattern.test(label.trim().toLowerCase().replace(/\s+/g, ' '))))
+        .map(([key]) => key)
+      if (hints.length) candidates.push({ element, info, type: info.type, hints })
+    }
+    if (!candidates.length) {
+      const target = allowNavigation ? await applicationLink(page, origin) : null
+      if (!target) return ['No supported fields found; complete the form manually.']
+      onNavigate()
+      await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      if (new URL(page.url()).origin !== origin) {
+        throw new Error('The application moved to a different origin; review it manually.')
+      }
+      await onPage()
+      return await assistFill(page, profile, profilePath, planner, onNavigate, false, onPage)
+    }
+    const fields = candidates.map(({ type, hints }, index) => ({ index, type, hints }))
+    const mappings = await planner(fields)
+    if (!Array.isArray(mappings)) throw new Error('AI returned an invalid field mapping.')
+    const seen = new Set()
+    for (const mapping of mappings) {
+      if (!Number.isInteger(mapping?.index) || !candidates[mapping.index] ||
+          !candidates[mapping.index].hints.includes(mapping.key) || seen.has(mapping.index)) {
+        throw new Error('AI returned an unsafe or invalid field mapping.')
+      }
+      seen.add(mapping.index)
+    }
+    const pending = []
+    for (const mapping of mappings) {
+      const { element, info, type } = candidates[mapping.index]
+      const value = profile.values?.[mapping.key]
+      if (typeof value !== 'string' || !value.trim()) {
+        pending.push(mapping.key)
+        continue
+      }
+      if (new URL(page.url()).origin !== origin || !await element.isVisible() ||
+          JSON.stringify(await element.evaluate(fieldInfo)) !== JSON.stringify(info)) {
+        throw new Error('The application changed during AI-assisted filling; review it manually.')
+      }
+      if (type === 'file') {
+        const path = resolve(dirname(profilePath), value)
+        await access(path)
+        await element.uploadFile(path)
+      } else {
+        await element.asLocator().fill(value)
+        if (!await element.evaluate((input, expected) => input.value === expected, value)) pending.push(mapping.key)
+      }
+    }
+    if (seen.size < candidates.length) pending.push('Some supported fields were not mapped.')
+    pending.push('Review all other fields and complete unsupported questions manually.')
+    return pending
+  } finally {
+    await Promise.all(elements.map((element) => element.dispose()))
+  }
+}

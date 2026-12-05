@@ -6,8 +6,36 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
-import { clickSubmit, fillApplication } from './apply.mjs'
+import { clickSubmit, draftAnswer, fillApplication } from './apply.mjs'
 import { greenhouseFields, parseGreenhouse } from './greenhouse.mjs'
+
+test('drafting uses its model override and falls back to the shared model', async (t) => {
+  const originalFetch = globalThis.fetch
+  const originals = Object.fromEntries(['OPENAI_API_KEY', 'OPENAI_MODEL', 'OPENAI_DRAFT_MODEL']
+    .map((key) => [key, process.env[key]]))
+  t.after(() => {
+    globalThis.fetch = originalFetch
+    for (const [key, value] of Object.entries(originals)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  process.env.OPENAI_API_KEY = 'test-key'
+  process.env.OPENAI_MODEL = 'fallback-model'
+  process.env.OPENAI_DRAFT_MODEL = 'draft-model'
+  const models = []
+  globalThis.fetch = async (_url, options) => {
+    models.push(JSON.parse(options.body).model)
+    return { ok: true, json: async () => ({
+      status: 'completed',
+      output: [{ content: [{ type: 'output_text', text: '{"answer":"Example answer"}' }] }]
+    }) }
+  }
+  assert.equal(await draftAnswer('Question', 'Facts', 'Context'), 'Example answer')
+  delete process.env.OPENAI_DRAFT_MODEL
+  await draftAnswer('Question', 'Facts', 'Context')
+  assert.deepEqual(models, ['draft-model', 'fallback-model'])
+})
 
 test('Puppeteer completes a sample application and submits after review', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-demo-'))

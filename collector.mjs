@@ -1,4 +1,6 @@
 import puppeteer from 'puppeteer'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { assertHttpUrl } from './tasks.mjs'
 
 const ATS_HOSTS = /(^|\.)(greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com|myworkdayjobs\.com|icims\.com|jobvite\.com|bamboohr\.com)$/i
@@ -94,7 +96,7 @@ export function jobsToCsv(jobs) {
   return ['url,company,title,location,notes', ...jobs.map((j) => [j.url, j.company, j.title, j.location, j.notes].map(cell).join(','))].join('\n')
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [url, max] = process.argv.slice(2)
   if (!url) { console.error('Usage: npm run collect -- <job-board-url> [maxJobs]  (set CHROME_PROFILE to your signed-in Chrome profile dir)'); process.exit(1) }
   const jobs = await collectJobs(url, { userDataDir: process.env.CHROME_PROFILE ?? 'data/chrome-profile', maxJobs: max, onProgress: console.error })

@@ -103,6 +103,10 @@
   <h2>Navigate</h2>
   <button role="tab" data-view="logs" aria-selected="true">Activity log</button>
   <button role="tab" data-view="task" aria-selected="false">Task actions</button>
+  <button role="tab" data-view="master" aria-selected="false">Master helper</button>
+  <button role="tab" data-view="training" aria-selected="false">Training mode</button>
+  <button role="tab" data-view="feedback" aria-selected="false">Feedback notes</button>
+  <button role="tab" data-view="correction" aria-selected="false">Correct and rerun</button>
   <button role="tab" data-view="api" aria-selected="false">AI / API</button>
   <div class="spacer"></div>
   <span class="badge" id="runner-state">idle</span>
@@ -111,11 +115,13 @@
 <dialog id="funnel" aria-label="Job Funnel">
   <div class="fhead">
     <h3>Job Funnel</h3>
+    <button id="f-find">Find jobs</button>
     <button id="f-add">Add job</button>
     <button id="f-import">Import CSV</button>
     <button id="f-close" aria-label="Close funnel">Close</button>
   </div>
   <div class="stages" id="f-stages"></div>
+  <div class="ftools">Ready means discovered answers are available, not that every live form field has been checked. Validate the open screen before submission.</div>
   <div class="ftools">
     <input id="f-search" type="search" placeholder="Search company, title, URL, notes" aria-label="Search jobs" style="flex:1;min-width:200px">
     <label><input type="checkbox" id="f-all"> Select all shown</label>
@@ -131,15 +137,27 @@
 <script>
 const $ = (id) => document.getElementById(id)
 let tasks = [], logs = [], runner = {}, selected = null, view = 'logs'
+const masterResults = new Map()
+let trainingSelection = null, trainingMessage = '', trainingFrameToken = null
+const feedbackResults = new Map()
+let feedbackMessage = ''
+let correctionScan = null, correctionMessage = ''
 
 const api = async (path, method = 'GET', body) => {
   const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
   const data = await res.json().catch(() => ({}))
-  if (!res.ok) { addLog({ time: new Date().toISOString(), level: 'error', message: data.error || res.statusText }); throw new Error(data.error) }
+  if (!res.ok) {
+    const message = data.error || res.statusText
+    addLog({ time: new Date().toISOString(), level: 'error', message })
+    if (view === 'training') { trainingMessage = message; renderPanel() }
+    if (view === 'feedback') { feedbackMessage = message; const target = document.querySelector('#feedback-message'); if (target) target.textContent = message }
+    if (view === 'correction') { correctionMessage = message; const target = document.querySelector('#correction-message'); if (target) target.textContent = message }
+    throw new Error(message)
+  }
   return data
 }
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n }
-const act = (fn) => () => fn().catch(() => {})
+const act = (fn) => (...args) => fn(...args).catch(() => {})
 
 function addLog(entry) { logs.push(entry); logs = logs.slice(-300); if (view === 'logs') renderPanel() }
 
@@ -149,7 +167,10 @@ function renderTasks() {
     const busy = ['running', 'awaiting_approval'].includes(task.status)
     const li = el('li', { className: 'task' + (task.id === selected ? ' selected' : '') })
     li.dataset.taskId = task.id; li.dataset.status = task.status
-    li.onclick = () => { selected = task.id; renderTasks(); renderPanel() }
+    li.onclick = () => {
+      selected = task.id; feedbackMessage = ''; correctionScan = null; correctionMessage = ''; renderTasks(); renderPanel()
+      if (view === 'feedback') act(() => loadFeedback(task.id))()
+    }
     li.append(el('div', { className: 'title', textContent: task.title }), el('div', { className: 'url', textContent: task.url }))
     const chips = el('div', { className: 'actions' })
     for (const a of task.actions) chips.append(el('span', { className: 'chip ' + a.status, textContent: a.type, title: a.error || a.status }))
@@ -182,6 +203,158 @@ function renderPanel() {
     const msg = el('span', { className: 'badge' })
     save.onclick = async () => { try { await api(`/api/tasks/${task.id}`, 'PATCH', { actions: JSON.parse(area.value) }); msg.textContent = 'Saved' } catch (e) { msg.textContent = e.message } }
     panel.append(el('div', { textContent: 'Actions run top to bottom: open, fill, click, type, wait, screenshot, submit.' }), area, el('div', { className: 'row' }, save, msg))
+  } else if (view === 'master') {
+    const task = tasks.find((t) => t.id === selected)
+    if (!task) { panel.textContent = 'Select a task to gather context.'; return }
+    const id = task.id
+    const gather = el('button', { textContent: 'Gather context' })
+    const advise = el('button', { className: 'primary', textContent: 'Ask master' })
+    const inventory = el('button', { textContent: 'Page inventory' })
+    const refresh = el('button', { textContent: 'Capture current page' })
+    const validate = el('button', { textContent: 'Validate current screen' })
+    const show = async (path, method) => {
+      const result = await api(path, method)
+      masterResults.set(id, result)
+      if (selected === id && view === 'master') renderPanel()
+    }
+    gather.onclick = act(() => show(`/api/tasks/${id}/context`, 'GET'))
+    advise.onclick = act(() => show(`/api/tasks/${id}/advise`, 'POST'))
+    inventory.onclick = act(() => show(`/api/tasks/${id}/inventory`, 'GET'))
+    refresh.onclick = act(() => show(`/api/tasks/${id}/inventory`, 'POST'))
+    validate.onclick = act(() => show(`/api/tasks/${id}/validation`, 'POST'))
+    const result = masterResults.get(id)
+    panel.append(
+      el('div', { textContent: 'The helper advises only. Page inventories stay local and may contain private page text; they are not sent to AI.' }),
+      el('div', { className: 'row' }, gather, advise, inventory, refresh, validate),
+      el('pre', { textContent: result ? JSON.stringify(result, null, 2) : 'No context gathered yet.' })
+    )
+  } else if (view === 'correction') {
+    const task = tasks.find((t) => t.id === selected)
+    if (!task) { panel.textContent = 'Select the rejected task to correct it.'; return }
+    const id = task.id
+    const scan = el('button', { textContent: 'Find fields on the open page' })
+    scan.onclick = act(async () => {
+      const result = await api(`/api/tasks/${id}/correction`)
+      correctionScan = { ...result, taskId: id }
+      correctionMessage = result.fields.length ? 'Select the missed field and enter its answer.' : 'No supported text fields were found. Review the page manually.'
+      if (selected === id && view === 'correction') renderPanel()
+    })
+    panel.append(
+      el('div', { textContent: 'After rejecting, find the missed text field, enter your answer, then rerun. The bot stops at review and does not submit automatically. Answers stay local.' }),
+      el('div', { className: 'row' }, scan),
+      el('div', { id: 'correction-message', textContent: correctionMessage })
+    )
+    if (correctionScan?.taskId === id && correctionScan.fields.length) {
+      const field = el('select', { ariaLabel: 'Missed field' }, ...correctionScan.fields.map((item) =>
+        el('option', { value: String(item.number), textContent: `#${item.number} ${item.label}` })))
+      const value = el('input', { ariaLabel: 'Correct answer', type: 'text', placeholder: 'Enter the answer', maxLength: 5000 })
+      const save = el('button', { className: 'primary', textContent: 'Save correction and rerun' })
+      save.onclick = act(async () => {
+        await api(`/api/tasks/${id}/correction`, 'POST', { token: correctionScan.token, number: Number(field.value), value: value.value })
+        correctionScan = null
+        correctionMessage = 'Correction saved. Rerunning to review; check the task status.'
+        if (selected === id && view === 'correction') renderPanel()
+      })
+      panel.append(el('div', { className: 'row' }, field, value, save))
+    }
+  } else if (view === 'feedback') {
+    const task = tasks.find((t) => t.id === selected)
+    if (!task) { panel.textContent = 'Select a task to leave feedback.'; return }
+    const id = task.id
+    const category = el('select', { ariaLabel: 'Feedback category' },
+      el('option', { value: 'missing_field', textContent: 'Missed field' }),
+      el('option', { value: 'wrong_answer', textContent: 'Wrong answer' }),
+      el('option', { value: 'navigation', textContent: 'Navigation problem' }),
+      el('option', { value: 'other', textContent: 'Other problem' }))
+    const note = el('textarea', { ariaLabel: 'Feedback note', placeholder: 'Describe what went wrong and what should happen.', maxLength: 2000 })
+    note.style.height = '65px'
+    const reuse = el('input', { type: 'checkbox' })
+    const save = el('button', { className: 'primary', textContent: 'Save feedback' })
+    const notes = feedbackResults.get(id)
+    if (!notes) { category.disabled = true; note.disabled = true; reuse.disabled = true; save.disabled = true }
+    save.onclick = act(async () => {
+      const notes = await api(`/api/tasks/${id}/feedback`, 'POST', { operation: 'add', category: category.value, text: note.value, reuse: reuse.checked })
+      feedbackResults.set(id, notes)
+      feedbackMessage = 'Feedback saved locally. Review and resolve it before filling.'
+      if (selected === id && view === 'feedback') renderPanel()
+    })
+    panel.append(
+      el('div', { textContent: 'The note stays local; only its category is sent to the advisory AI. Unresolved notes stop form actions and block submission approval. They do not automatically fix the bot.' }),
+      el('div', { className: 'row' }, category, el('label', {}, reuse, ' Also remind me on this site'), save),
+      note,
+      el('div', { id: 'feedback-message', textContent: feedbackMessage })
+    )
+    if (!notes) panel.append(el('div', { textContent: 'Loading feedback...' }))
+    else for (const item of notes) {
+      const line = el('div', { className: 'row' },
+        el('span', { textContent: `${item.resolved ? 'Resolved' : 'Needs review'} - ${item.category}${item.reuse ? ' (site reminder)' : ''}: ${item.text}` }))
+      const change = async (operation) => {
+        const updated = await api(`/api/tasks/${id}/feedback`, 'POST', { operation, id: item.id })
+        feedbackResults.set(id, updated)
+        feedbackMessage = operation === 'resolve' ? 'Feedback marked resolved.' : 'Feedback deleted.'
+        if (selected === id && view === 'feedback') renderPanel()
+      }
+      if (!item.resolved) {
+        const resolve = el('button', { textContent: 'Mark resolved' })
+        resolve.onclick = act(() => change('resolve'))
+        line.append(resolve)
+      }
+      const remove = el('button', { className: 'danger', textContent: 'Delete note' })
+      remove.onclick = act(() => change('delete'))
+      line.append(remove)
+      panel.append(line)
+    }
+  } else if (view === 'training') {
+    const task = tasks.find((t) => t.id === selected)
+    if (!task) { panel.textContent = 'Select a stopped task to train.'; return }
+    const id = task.id
+    const refresh = el('button', { textContent: 'Refresh training screen' })
+    refresh.onclick = act(async () => {
+      const frame = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'frame' })
+      if (selected !== id || view !== 'training') return
+      showFrame(frame)
+      trainingFrameToken = frame.token
+      trainingSelection = null
+      trainingMessage = 'Click a text field or dropdown in the browser image.'
+      renderPanel()
+    })
+    panel.append(
+      el('div', { textContent: 'Training is local and works on a stopped task. Clicking the image selects a field; it does not click the website. Buttons and submission are blocked.' }),
+      el('div', { className: 'row' }, refresh),
+      el('div', { textContent: trainingMessage })
+    )
+    if (trainingSelection?.taskId === id) {
+      const field = trainingSelection
+      const input = field.tag === 'select'
+        ? el('select', { ariaLabel: 'Correction' }, ...field.options.map((option) => el('option', { value: option.value, textContent: option.label })))
+        : el('input', { ariaLabel: 'Correction', type: 'text', placeholder: 'Type your correction' })
+      const reuse = el('input', { type: 'checkbox', disabled: !field.canSave })
+      const apply = el('button', { className: 'primary', textContent: 'Apply correction' })
+      apply.onclick = act(async () => {
+        const result = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'apply', token: field.token, value: input.value, save: reuse.checked })
+        trainingSelection = null
+        trainingMessage = result.saved ? 'Correction applied and saved locally for suggested reuse.' : 'Correction applied; no reusable answer saved.'
+        renderPanel()
+        const frame = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'frame' })
+        if (selected === id && view === 'training') { showFrame(frame); trainingFrameToken = frame.token }
+      })
+      const row = el('div', { className: 'row' }, el('span', { textContent: field.label || '(unlabelled field)' }), input,
+        el('label', {}, reuse, ' Save for suggested reuse'), apply)
+      if (field.saved !== undefined) {
+        const use = el('button', { textContent: 'Use saved answer' })
+        use.onclick = () => { input.value = field.saved }
+        const forget = el('button', { textContent: 'Forget saved answer' })
+        forget.onclick = act(async () => {
+          await api(`/api/tasks/${id}/train`, 'POST', { operation: 'forget', token: field.token })
+          delete field.saved
+          trainingMessage = 'Saved answer removed.'
+          renderPanel()
+        })
+        row.append(use, forget)
+      }
+      panel.append(row)
+      input.focus()
+    }
   } else {
     panel.append(el('div', { textContent: 'Everything in this UI is available over HTTP on this machine. Describe: GET /api. State: GET /api/state. Live view: GET /api/frame.jpg. Events: GET /api/events (SSE). Submit actions always need POST /api/tasks/:id/approve.' }))
   }
@@ -198,6 +371,20 @@ function showFrame(frame) {
   if (frame.url) $('address').textContent = frame.url
 }
 
+$('screen').onclick = act(async (event) => {
+  if (view !== 'training' || !selected) return
+  const image = $('screen')
+  const rect = image.getBoundingClientRect()
+  const x = (event.clientX - rect.left - image.clientLeft) * image.naturalWidth / image.clientWidth
+  const y = (event.clientY - rect.top - image.clientTop) * image.naturalHeight / image.clientHeight
+  const id = selected
+  const field = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'select', x, y, frameToken: trainingFrameToken })
+  if (selected !== id || view !== 'training') return
+  trainingSelection = { ...field, taskId: id }
+  trainingMessage = field.canSave ? 'Enter a correction. Saving for reuse is optional.' : 'This field can be corrected but cannot be saved for reuse.'
+  renderPanel()
+})
+
 $('add').onsubmit = (e) => {
   e.preventDefault()
   act(async () => { await api('/api/tasks', 'POST', { url: $('new-url').value, title: $('new-title').value || undefined }); $('add').reset() })()
@@ -208,13 +395,22 @@ $('approve').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status ==
 $('reject').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status === 'awaiting_approval')?.id}/reject`, 'POST'))
 for (const b of document.querySelectorAll('#nav [data-view]')) b.onclick = () => {
   view = b.dataset.view
+  if (view === 'feedback') feedbackMessage = ''
   for (const o of document.querySelectorAll('#nav [data-view]')) o.setAttribute('aria-selected', o === b)
   renderPanel()
+  if (view === 'feedback' && selected) act(() => loadFeedback(selected))()
+}
+
+async function loadFeedback(id) {
+  feedbackResults.set(id, await api(`/api/tasks/${id}/feedback`))
+  if (selected === id && view === 'feedback') renderPanel()
 }
 
 /* ---------- Job Funnel ---------- */
 let funnel = { jobs: [], stages: [], maxRun: 1000 }
+let resumeOptions = []
 let stageFilter = null, mode = 'list', preview = null, csvSource = ''
+let searchInput = null, searchResults = null
 const picked = new Set(), open = new Set()
 
 async function fcall(path, method = 'GET', body) {
@@ -233,7 +429,12 @@ function setMsg(text, lines = []) {
   const box = $('f-msg') || $('f-body').insertAdjacentElement('beforebegin', el('div', { id: 'f-msg', className: 'errc', role: 'alert', style: 'padding:4px 16px' }))
   box.replaceChildren(text, ...lines.map((l) => el('div', { textContent: l })))
 }
-async function loadFunnel() { funnel = await fcall('/api/funnel'); renderFunnel() }
+async function loadFunnel() {
+  const [state, resumes] = await Promise.all([fcall('/api/funnel'), fcall('/api/funnel/resumes')])
+  funnel = state
+  resumeOptions = resumes
+  renderFunnel()
+}
 const stageCounts = () => Object.fromEntries(funnel.stages.map((s) => [s, funnel.jobs.filter((j) => j.stage === s).length]))
 const shownJobs = () => {
   const q = $('f-search').value.trim().toLowerCase()
@@ -244,7 +445,7 @@ const LINK_LABEL = { valid: 'Link valid', closed: 'Posting closed', broken: 'Lin
 
 function renderFunnel() {
   const active = document.activeElement
-  if (active && $('f-body').contains(active) && ['INPUT', 'TEXTAREA'].includes(active.tagName) && mode === 'list') return
+  if (active && $('f-body').contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) && mode === 'list') return
   const counts = stageCounts()
   const stages = $('f-stages'); stages.replaceChildren()
   const all = el('button', { textContent: `All ${funnel.jobs.length}`, ariaPressed: String(!stageFilter) })
@@ -262,6 +463,7 @@ function renderFunnel() {
   const body = $('f-body'); body.replaceChildren()
   if (mode === 'import') return renderImport(body)
   if (mode === 'add') return renderAdd(body)
+  if (mode === 'find') return renderSearch(body)
   if (!shown.length) body.append(el('div', { className: 'meta', textContent: funnel.jobs.length ? 'No jobs match.' : 'No jobs yet. Add one or import a CSV.' }))
   for (const job of shown) body.append(renderJob(job))
 }
@@ -285,14 +487,18 @@ function renderJob(job) {
 
 function missingForm(job) {
   const form = el('form', { className: 'job' })
-  const fields = job.missing.map((m) => {
+  const fields = job.missing.flatMap((m) => {
+    if (m.type === 'file' && job.resumeId) {
+      form.append(el('div', { className: 'warnc', textContent: `${m.label}: fix the local path or choose another résumé in Details.` }))
+      return []
+    }
     const input = m.type === 'textarea' ? el('textarea', { ariaLabel: m.label, style: 'height:60px' }) : el('input', { ariaLabel: m.label })
     const save = el('input', { type: 'checkbox', checked: true })
     form.append(el('label', { className: 'q' }, el('span', { textContent: `Missing: ${m.label}` }), input),
       el('label', { className: 'meta' }, save, ' Reuse this answer on other jobs'))
-    return { m, input, save }
+    return [{ m, input, save }]
   })
-  form.append(el('button', { className: 'primary', type: 'submit', textContent: 'Save answers and recheck' }))
+  if (fields.length) form.append(el('button', { className: 'primary', type: 'submit', textContent: 'Save answers and recheck' }))
   form.onsubmit = (e) => {
     e.preventDefault()
     fact(async () => {
@@ -312,17 +518,33 @@ function listBlock(title, items) {
 function jobDetails(job) {
   const d = job.discovery, wrap = el('div', { className: 'job' })
   const fields = {}
+  const busy = ['Queued', 'In Progress'].includes(job.stage)
   const grid = el('div', { style: 'display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))' })
   for (const [k, label] of [['url', 'URL'], ['company', 'Company'], ['title', 'Title'], ['location', 'Location'], ['notes', 'Notes']]) {
     fields[k] = el('input', { className: 'edit', value: job[k] || '', ariaLabel: label, placeholder: label })
     grid.append(el('label', { className: 'q' }, el('span', { textContent: label }), fields[k]))
   }
+  let resume = null
+  if (resumeOptions.length || job.resumeId) {
+    resume = el('select', { ariaLabel: 'Resume', disabled: busy || job.stage === 'Submitted' || job.attempted })
+    resume.append(el('option', { value: '', textContent: 'Default profile resume' }))
+    const matches = resumeOptions.filter((option) => option.titleKeywords.some((word) => (job.title || '').toLowerCase().includes(word.toLowerCase())))
+    for (const option of resumeOptions) {
+      const suffix = !option.available ? ' (file missing)' : matches.length === 1 && matches[0].id === option.id ? ' (suggested)' : ''
+      resume.append(el('option', { value: option.id, textContent: option.label + suffix }))
+    }
+    if (job.resumeId && !resumeOptions.some((option) => option.id === job.resumeId)) {
+      resume.append(el('option', { value: job.resumeId, textContent: 'Previously selected resume is missing from profile', disabled: true }))
+    }
+    resume.value = job.resumeId || ''
+    grid.append(el('label', { className: 'q' }, el('span', { textContent: 'Resume (suggestions are not selected automatically)' }), resume))
+  }
   const save = el('button', { textContent: 'Save changes' })
   save.onclick = fact(async () => {
     const patch = {}; for (const k in fields) if (fields[k].value !== (job[k] || '')) patch[k] = fields[k].value
+    if (resume && !resume.disabled && resume.value !== (job.resumeId || '')) patch.resumeId = resume.value
     await fcall(`/api/funnel/jobs/${job.id}`, 'PATCH', patch); await loadFunnel()
   })
-  const busy = ['Queued', 'In Progress'].includes(job.stage)
   const buttons = el('div', { className: 'row' }, save)
   const add = (label, fn, props = {}) => { const b = el('button', { textContent: label, ...props }); b.onclick = fact(fn); buttons.append(b) }
   add('Rerun validation + discovery', () => fcall(`/api/funnel/jobs/${job.id}/review`, 'POST'), { disabled: busy })
@@ -360,6 +582,49 @@ function renderAdd(body) {
     })()
   }
   body.append(form)
+}
+
+function renderSearch(body) {
+  const form = el('form', { className: 'job' })
+  const inputs = {}
+  for (const [key, label] of [['boards', 'Greenhouse board names (comma-separated)'], ['titles', 'Job title keywords (comma-separated)'], ['locations', 'Location keywords (comma-separated)']]) {
+    inputs[key] = el('input', { className: 'edit', ariaLabel: label, value: searchInput[key].join(', '), required: key === 'boards' })
+    form.append(el('label', { className: 'q' }, el('span', { textContent: label }), inputs[key]))
+  }
+  const remote = el('input', { type: 'checkbox', checked: searchInput.remoteOnly })
+  const back = el('button', { type: 'button', textContent: 'Back to jobs' })
+  back.onclick = () => { mode = 'list'; renderFunnel() }
+  form.append(
+    el('div', { className: 'meta', textContent: 'Only board names are sent to Greenhouse. Title and location filters are applied locally. Matches are keyword-based, not qualification assessments.' }),
+    el('label', {}, remote, ' Remote only'),
+    el('div', { className: 'row' }, el('button', { className: 'primary', type: 'submit', textContent: 'Search boards' }), back)
+  )
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    fact(async () => {
+      for (const key of ['boards', 'titles', 'locations']) searchInput[key] = inputs[key].value.split(',').map((value) => value.trim()).filter(Boolean)
+      searchInput.remoteOnly = remote.checked
+      searchResults = await fcall('/api/job-search', 'POST', searchInput)
+      renderFunnel()
+    })()
+  }
+  body.append(form)
+  if (!searchResults) return
+  for (const failure of searchResults.errors) body.append(el('div', { className: 'errc', textContent: `Board ${failure.board}: ${failure.error}` }))
+  body.append(el('div', { className: 'meta', textContent: `${searchResults.total} matching jobs; showing up to 200.` }))
+  for (const job of searchResults.jobs) {
+    const add = el('button', { textContent: 'Add to funnel' })
+    add.onclick = fact(async () => {
+      await fcall('/api/funnel/jobs', 'POST', { url: job.url, company: job.board, title: job.title, location: job.location })
+      add.disabled = true
+      add.textContent = 'Added'
+    })
+    body.append(el('div', { className: 'job' },
+      el('strong', { textContent: job.title }),
+      el('div', { className: 'meta', textContent: `${job.board} — ${job.location || 'Location unknown'}` }),
+      el('a', { href: job.url, target: '_blank', rel: 'noopener noreferrer', textContent: 'View posting' }),
+      add))
+  }
 }
 
 function renderImport(body) {
@@ -400,6 +665,12 @@ $('open-funnel').onclick = fact(async () => { mode = 'list'; await loadFunnel();
 $('f-close').onclick = () => $('funnel').close()
 $('f-add').onclick = () => { mode = 'add'; renderFunnel() }
 $('f-import').onclick = () => { mode = 'import'; renderFunnel() }
+$('f-find').onclick = fact(async () => {
+  searchInput = await fcall('/api/job-search/preferences')
+  searchResults = null
+  mode = 'find'
+  renderFunnel()
+})
 $('f-search').oninput = renderFunnel
 $('f-all').onchange = (e) => { for (const j of shownJobs()) e.target.checked ? picked.add(j.id) : picked.delete(j.id); renderFunnel() }
 const bulk = (path, extra = {}) => fact(async () => {
@@ -438,11 +709,17 @@ async function init() {
   })
   events.addEventListener('task', (e) => {
     const task = JSON.parse(e.data)
+    masterResults.delete(task.id)
     if (task.removed) tasks = tasks.filter((t) => t.id !== task.id)
     else { const i = tasks.findIndex((t) => t.id === task.id); if (i < 0) tasks.push(task); else tasks[i] = task }
-    renderTasks(); if (view === 'task') renderPanel()
+    renderTasks(); if (view === 'task' || view === 'master') renderPanel()
   })
-  events.addEventListener('state', (e) => { runner = JSON.parse(e.data); renderRunner() })
+  events.addEventListener('state', (e) => {
+    runner = JSON.parse(e.data)
+    masterResults.clear()
+    renderRunner()
+    if (view === 'master') renderPanel()
+  })
   events.addEventListener('log', (e) => addLog(JSON.parse(e.data)))
   events.addEventListener('frame', (e) => showFrame(JSON.parse(e.data)))
 }

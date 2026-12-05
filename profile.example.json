@@ -6,5 +6,15 @@
     "phone": "+1 312 555 0100",
     "resume": "private/resume.pdf"
   },
-  "draftingFacts": "I wrote internal reporting tools using JavaScript and automated weekly CSV exports."
+  "resumes": [
+    { "id": "data", "label": "Data roles", "path": "private/data-resume.pdf", "titleKeywords": ["data engineer", "analyst"] },
+    { "id": "systems", "label": "Systems roles", "path": "private/systems-resume.pdf", "titleKeywords": ["systems engineer"] }
+  ],
+  "draftingFacts": "I wrote internal reporting tools using JavaScript and automated weekly CSV exports.",
+  "jobSearch": {
+    "boards": ["example"],
+    "titles": ["developer"],
+    "locations": ["remote"],
+    "remoteOnly": true
+  }
 }

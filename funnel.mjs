@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname } from 'node:path'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { defaultCheckLink, defaultDiscover } from './discovery.mjs'
 import { assertHttpUrl } from './tasks.mjs'
@@ -104,6 +104,10 @@ async function mapLimit(items, limit, fn) {
 /** The saved answer for a discovered question, from the job, the profile, or reusable answers. */
 export function resolveAnswer(job, question, profile, saved = {}) {
   const filled = (value) => typeof value === 'string' && value.trim() ? value : null
+  if (job.resumeId && question.profileKey === 'resume') {
+    const selected = filled(profile.values?.resume)
+    return selected ? { value: selected, source: 'profile' } : null
+  }
   const own = filled(job.answers?.[question.key])
   if (own) return { value: own, source: 'job' }
   const fromProfile = filled(profile.values?.[question.profileKey ?? question.key])
@@ -117,6 +121,25 @@ export function missingInfo(job, profile, saved = {}) {
   return (job.discovery?.questions ?? [])
     .filter((question) => question.required && !resolveAnswer(job, question, profile, saved))
     .map(({ key, label, type, profileKey }) => ({ key, label, type, standard: Boolean(profileKey) }))
+}
+
+function resumeVariants(profile) {
+  const variants = profile.resumes ?? []
+  if (!Array.isArray(variants) || variants.length > 50) throw new Error('Profile resumes must be an array of up to 50 entries.')
+  const ids = new Set()
+  for (const item of variants) {
+    if (!item || typeof item !== 'object' ||
+        typeof item.id !== 'string' || !/^[a-z0-9_-]{1,80}$/i.test(item.id) ||
+        typeof item.label !== 'string' || !item.label.trim() || item.label.length > 100 ||
+        typeof item.path !== 'string' || !item.path.trim() || item.path.length > 5000 ||
+        (item.titleKeywords !== undefined && (!Array.isArray(item.titleKeywords) ||
+          item.titleKeywords.length > 20 || item.titleKeywords.some((word) => typeof word !== 'string' || !word.trim() || word.length > 100))) ||
+        ids.has(item.id)) {
+      throw new Error('Each profile resume needs a unique id, label, path, and optional titleKeywords.')
+    }
+    ids.add(item.id)
+  }
+  return variants
 }
 
 /**
@@ -288,6 +311,42 @@ export class Funnel extends EventEmitter {
     }
   }
 
+  #profileForJob(job, profile) {
+    if (!job.resumeId) return profile
+    const variant = resumeVariants(profile).find((item) => item.id === job.resumeId)
+    if (!variant) throw new Error('The selected resume is no longer in the profile. Choose another resume.')
+    return { ...profile, values: { ...profile.values, resume: variant.path } }
+  }
+
+  async #fileExists(path) {
+    try {
+      return (await stat(resolve(dirname(this.profilePath), path))).isFile()
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false
+      throw new Error(`Could not check the attachment: ${error.message}`)
+    }
+  }
+
+  async resumeOptions() {
+    const profile = await this.#profile()
+    return Promise.all(resumeVariants(profile).map(async (item) => ({
+      id: item.id, label: item.label, titleKeywords: item.titleKeywords ?? [],
+      available: await this.#fileExists(item.path)
+    })))
+  }
+
+  async #missing(job, profile) {
+    const missing = missingInfo(job, profile, this.answers)
+    for (const question of job.discovery.questions) {
+      if (!question.required || question.type !== 'file') continue
+      const answer = resolveAnswer(job, question, profile, this.answers)
+      if (answer && !await this.#fileExists(answer.value)) {
+        missing.push({ key: question.key, label: `${question.label} (file not found)`, type: question.type, standard: Boolean(question.profileKey) })
+      }
+    }
+    return missing
+  }
+
   #clean(input, requireUrl) {
     const out = {}
     if (requireUrl || input.url !== undefined) out.url = assertHttpUrl(input.url)
@@ -352,6 +411,14 @@ export class Funnel extends EventEmitter {
     const job = this.get(id)
     if (BUSY.has(job.stage)) throw fail(409, 'Stop the job before editing it.')
     const fields = this.#clean(patch, false)
+    if (patch.resumeId !== undefined) {
+      if (typeof patch.resumeId !== 'string' || patch.resumeId.length > 80) throw fail(400, 'resumeId must be a profile resume id or empty.')
+      if (job.stage === 'Submitted' || job.attempted) throw fail(409, 'Resolve the application before changing its resume.')
+      if (patch.resumeId && !resumeVariants(await this.#profile()).some((item) => item.id === patch.resumeId)) {
+        throw fail(400, 'The selected resume is not in the profile.')
+      }
+      fields.resumeId = patch.resumeId
+    }
     const urlChanged = fields.url !== undefined && urlKey(fields.url) !== urlKey(job.url)
     if (urlChanged) {
       if (job.stage === 'Submitted') throw fail(409, 'This application was already submitted.')
@@ -368,6 +435,7 @@ export class Funnel extends EventEmitter {
     } else {
       this.emit('change', job)
       await this.save()
+      if (fields.resumeId !== undefined) await this.recheck(id)
     }
     return job
   }
@@ -417,8 +485,8 @@ export class Funnel extends EventEmitter {
   }
 
   async #evaluate(job) {
-    const profile = await this.#profile()
-    job.missing = missingInfo(job, profile, this.answers)
+    const profile = this.#profileForJob(job, await this.#profile())
+    job.missing = await this.#missing(job, profile)
     if (!job.discovery.questions.length) {
       return this.#set(job, 'Needs Review', 'No application form was found at this URL. The posting may link to an external form.')
     }
@@ -466,6 +534,7 @@ export class Funnel extends EventEmitter {
       const found = resolveAnswer(job, question, profile, this.answers)
       if (!found) continue
       let profileKey = question.profileKey ?? question.key
+      if (job.resumeId && question.profileKey === 'resume') values.resume = found.value
       if (found.source !== 'profile') {
         profileKey = `answer:${question.key}`
         values[profileKey] = found.value
@@ -481,9 +550,10 @@ export class Funnel extends EventEmitter {
     if (!jobs.length) throw fail(400, 'Select at least one job.')
     if (jobs.length > MAX_RUN) throw fail(400, `You can queue up to ${MAX_RUN.toLocaleString('en-US')} jobs per run; ${jobs.length.toLocaleString('en-US')} were selected.`)
     const profile = await this.#profile()
+    const profiles = new Map(jobs.map((job) => [job.id, this.#profileForJob(job, profile)]))
     const blocked = []
     for (const job of jobs) {
-      const missing = job.discovery ? missingInfo(job, profile, this.answers) : [{ label: 'Posting has not been reviewed' }]
+      const missing = job.discovery ? await this.#missing(job, profiles.get(job.id)) : [{ label: 'Posting has not been reviewed' }]
       if (missing.length) blocked.push({ id: job.id, stage: job.stage, reason: `${missing.length} required answer(s) missing.` })
     }
     if (blocked.length) throw fail(409, `${blocked.length} selected job(s) are not ready.`, { blocked })
@@ -497,12 +567,12 @@ export class Funnel extends EventEmitter {
     }
     const title = (job) => [job.company, job.title].filter(Boolean).join(' / ') || undefined
     const created = await this.tasks.createBatch(await Promise.all(fresh.map(async (job) => ({
-      url: job.url, title: title(job), actions: await this.#actions(job, profile), autoQueue: true
+      url: job.url, title: title(job), actions: await this.#actions(job, profiles.get(job.id)), autoQueue: true
     }))))
     created.forEach((task, index) => { fresh[index].taskId = task.id })
     for (const [job, task] of reused) {
       Object.assign(task, { submitAttempted: false, confirmed: false })
-      await this.tasks.update(task.id, { url: job.url, actions: await this.#actions(job, profile) })
+      await this.tasks.update(task.id, { url: job.url, actions: await this.#actions(job, profiles.get(job.id)) })
       await this.tasks.enqueue(task.id)
     }
     for (const job of jobs) {
