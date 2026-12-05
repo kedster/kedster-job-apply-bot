@@ -1,0 +1,16 @@
+{
+  "name": "job-apply-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "apply": "node --env-file-if-exists=.env apply.mjs",
+    "test": "node --test demo.test.mjs"
+  },
+  "dependencies": {
+    "puppeteer": "^26.0.0"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "values": {
+    "firstName": "Jordan",
+    "lastName": "Example",
+    "email": "jordan@example.com",
+    "phone": "+1 312 555 0100",
+    "resume": "private/resume.pdf"
+  },
+  "draftingFacts": "I wrote internal reporting tools using JavaScript and automated weekly CSV exports."
+}

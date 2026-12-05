@@ -1,0 +1,13 @@
+{
+  "url": "https://job-boards.greenhouse.io/example/jobs/123",
+  "context": "The employer is looking for a JavaScript developer to improve internal reporting.",
+  "fields": [
+    {"selector": "#first_name", "profileKey": "firstName"},
+    {"selector": "#last_name", "profileKey": "lastName"},
+    {"selector": "#email", "profileKey": "email"},
+    {"selector": "#phone", "profileKey": "phone"},
+    {"selector": "#resume", "profileKey": "resume", "kind": "file"},
+    {"selector": "#question_123", "question": "Describe a reporting tool you built."}
+  ],
+  "submitSelector": "button[type=submit]"
+}
