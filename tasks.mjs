@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname } from 'node:path'
+import { EventEmitter } from 'node:events'
+import { parseGreenhouse } from './greenhouse.mjs'
+
+export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'submit']
+export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'done', 'failed', 'cancelled']
+
+export function assertHttpUrl(value) {
+  if (typeof value !== 'string' || !URL.canParse(value)) throw new Error('A valid url is required.')
+  const url = new URL(value)
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+  if (url.protocol !== 'https:' && !(loopback && url.protocol === 'http:')) {
+    throw new Error('Use an HTTPS application URL or an HTTP localhost demo.')
+  }
+  return url.href
+}
+
+const text = (value, name, max = 2000) => {
+  if (typeof value !== 'string' || !value.length || value.length > max) {
+    throw new Error(`${name} must be a non-empty string up to ${max} characters.`)
+  }
+  return value
+}
+
+/** Validate one action and return a clean copy. */
+export function normalizeAction(raw) {
+  if (!raw || typeof raw !== 'object') throw new Error('Each action must be an object.')
+  const { type } = raw
+  if (!ACTION_TYPES.includes(type)) throw new Error(`Unknown action type. Use one of: ${ACTION_TYPES.join(', ')}.`)
+  const action = { id: randomUUID(), type, status: 'pending' }
+  if (type === 'open') action.url = raw.url === undefined ? undefined : assertHttpUrl(raw.url)
+  if (type === 'click') action.selector = text(raw.selector, 'selector', 500)
+  if (type === 'type') {
+    action.selector = text(raw.selector, 'selector', 500)
+    action.value = text(raw.value, 'value', 5000)
+  }
+  if (type === 'wait') {
+    if (raw.selector !== undefined) action.selector = text(raw.selector, 'selector', 500)
+    const ms = raw.ms === undefined ? 1000 : Number(raw.ms)
+    if (!Number.isFinite(ms) || ms < 0 || ms > 60_000) throw new Error('ms must be between 0 and 60000.')
+    action.ms = ms
+  }
+  if (type === 'fill' && raw.fields !== undefined) {
+    if (!Array.isArray(raw.fields)) throw new Error('fields must be an array.')
+    action.fields = raw.fields
+  }
+  if (type === 'submit') {
+    if (raw.submitSelector !== undefined) action.submitSelector = text(raw.submitSelector, 'submitSelector', 500)
+    if (raw.successSelector !== undefined) action.successSelector = text(raw.successSelector, 'successSelector', 500)
+  }
+  return action
+}
+
+/** Default action row for a URL: open, fill, then submit pending approval. */
+export function defaultActions(url) {
+  const actions = [{ type: 'open' }, { type: 'fill' }, { type: 'screenshot' }]
+  if (parseGreenhouse(url)) actions.push({ type: 'submit' })
+  return actions
+}
+
+export class TaskStore extends EventEmitter {
+  constructor(file) {
+    super()
+    this.file = file
+    this.tasks = []
+  }
+
+  async load() {
+    if (!this.file) return
+    try {
+      this.tasks = JSON.parse(await readFile(this.file, 'utf8'))
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    // A restart cannot resume a browser session; return interrupted work to the queue.
+    for (const task of this.tasks) {
+      if (task.status === 'running' || task.status === 'awaiting_approval') {
+        task.status = 'queued'
+        for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
+      }
+    }
+  }
+
+  async save() {
+    if (!this.file) return
+    await mkdir(dirname(this.file), { recursive: true })
+    const temp = `${this.file}.tmp`
+    await writeFile(temp, JSON.stringify(this.tasks, null, 2))
+    await rename(temp, this.file)
+  }
+
+  #changed(task) {
+    this.emit('change', task)
+    return this.save()
+  }
+
+  list() { return this.tasks }
+
+  get(id) {
+    const task = this.tasks.find((candidate) => candidate.id === id)
+    if (!task) throw Object.assign(new Error('Task not found.'), { status: 404 })
+    return task
+  }
+
+  async create({ url, title, actions, autoQueue = false } = {}) {
+    const safeUrl = assertHttpUrl(url)
+    const rawActions = actions ?? defaultActions(safeUrl)
+    if (!Array.isArray(rawActions) || rawActions.length > 50) throw new Error('actions must be an array of up to 50 items.')
+    const task = {
+      id: randomUUID(),
+      url: safeUrl,
+      title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : new URL(safeUrl).hostname,
+      status: autoQueue ? 'queued' : 'idle',
+      actions: rawActions.map(normalizeAction),
+      pending: [],
+      error: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    }
+    this.tasks.push(task)
+    await this.#changed(task)
+    return task
+  }
+
+  async update(id, patch) {
+    const task = this.get(id)
+    if (task.status === 'running' || task.status === 'awaiting_approval') {
+      throw Object.assign(new Error('Stop the task before editing it.'), { status: 409 })
+    }
+    if (patch.title !== undefined) task.title = text(patch.title, 'title', 200)
+    if (patch.url !== undefined) task.url = assertHttpUrl(patch.url)
+    if (patch.actions !== undefined) {
+      if (!Array.isArray(patch.actions) || patch.actions.length > 50) throw new Error('actions must be an array of up to 50 items.')
+      task.actions = patch.actions.map(normalizeAction)
+      task.status = 'idle'
+      task.error = null
+    }
+    task.updatedAt = new Date().toISOString()
+    await this.#changed(task)
+    return task
+  }
+
+  async remove(id) {
+    const task = this.get(id)
+    if (task.status === 'running' || task.status === 'awaiting_approval') {
+      throw Object.assign(new Error('Stop the task before deleting it.'), { status: 409 })
+    }
+    this.tasks = this.tasks.filter((candidate) => candidate !== task)
+    this.emit('change', { id, removed: true })
+    await this.save()
+  }
+
+  /** Mark a task queued and reset any unfinished or failed actions. */
+  async enqueue(id) {
+    const task = this.get(id)
+    if (task.status === 'running' || task.status === 'awaiting_approval') return task
+    for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
+    if (task.actions.every((action) => action.status === 'done')) {
+      for (const action of task.actions) action.status = 'pending'
+    }
+    task.status = 'queued'
+    task.error = null
+    task.updatedAt = new Date().toISOString()
+    await this.#changed(task)
+    return task
+  }
+
+  async setStatus(task, status, extra = {}) {
+    Object.assign(task, extra, { status, updatedAt: new Date().toISOString() })
+    await this.#changed(task)
+  }
+
+  async touch(task) {
+    task.updatedAt = new Date().toISOString()
+    await this.#changed(task)
+  }
+}
