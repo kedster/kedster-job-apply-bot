@@ -27,8 +27,18 @@ npm run apply -- jobs/your-job.json
 
 Open the application form in Chrome and press Enter in the terminal to fill it. Review the result and finish any remaining questions in Chrome. Type `SUBMIT` to click the configured submit button. If the site uses a multi-step flow, embedded iframe, CAPTCHA, custom dropdown, or unsupported control, complete those steps in Chrome. Submit once and check the employer's confirmation before retrying.
 
+## Workstation (task queue and live browser)
+
+```sh
+npm start        # http://127.0.0.1:3000 (set PORT, PROFILE, DATA_FILE, HEADFUL=1 or CHROME_ARGS=--no-sandbox if needed)
+```
+
+Paste job URLs into the task list on the left, then run them one after another from the queue. The center shows the Puppeteer browser live, and the navigation rail on the right switches between the activity log, a task's action row (editable JSON), and API notes. Each task is an ordered row of actions: `open`, `fill`, `click`, `type`, `wait`, `screenshot`, `submit`. `fill` uses `profile.json` and the Greenhouse preset (or its own `fields` array); `submit` always pauses for your approval in the workstation. Tasks persist in `data/tasks.json`, and interrupted tasks return to the queue after a restart.
+
+AI controllers can drive the same features over HTTP bound to localhost: `GET /api` describes the endpoints, `GET /api/state` returns tasks and logs, `GET /api/frame.jpg` returns the latest screenshot, `GET /api/events` streams events, and `POST /api/tasks`, `/api/tasks/:id/queue`, `/stop`, `/approve`, `/reject` and `/api/queue/start|pause` control work. Requests with a foreign Host or Origin header are rejected.
+
 ## Verification and upstream
 
-`npm test` runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
+`npm test` also covers the task store and workstation API. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
 
 The Greenhouse URL parser and sensitive-question classifier come from [Career Ops](https://github.com/career-ops-hq/career-ops). See [upstream sources and license](upstream/SOURCE.md).
