@@ -8,8 +8,9 @@
   },
   "scripts": {
     "apply": "node --env-file-if-exists=.env apply.mjs",
+    "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs"
+    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs"
   },
   "dependencies": {
     "puppeteer": "^26.0.0"
