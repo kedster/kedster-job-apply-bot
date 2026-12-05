@@ -44,6 +44,28 @@
   #nav .spacer { flex:1; }
   textarea { width:100%; height:150px; font-family:ui-monospace,monospace; font-size:12px; }
   @media (max-width:900px) { body { grid-template-columns:1fr; grid-template-rows:auto 1fr auto; height:auto; } }
+  dialog#funnel { width:min(1100px,96vw); height:90vh; padding:0; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:12px; }
+  dialog#funnel[open] { display:flex; flex-direction:column; }
+  dialog::backdrop { background:#000a; }
+  .fhead { display:flex; gap:8px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .fhead h3 { margin:0; flex:1; font-size:15px; }
+  .stages { display:flex; gap:6px; padding:8px 16px; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .stages button { font-size:12px; padding:3px 10px; } .stages button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+  .ftools { display:flex; gap:8px; padding:8px 16px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); }
+  .fbody { flex:1; overflow:auto; padding:8px 16px; display:grid; gap:8px; align-content:start; }
+  .job { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px; display:grid; gap:6px; }
+  .job .head { display:flex; gap:8px; align-items:center; }
+  .job .head .t { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .job .reason { color:var(--warn); font-size:12px; }
+  .job.s-Failed .reason, .job.s-Needs\ Review .reason { color:var(--err); }
+  .job .meta { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  .job ul { margin:2px 0 2px 18px; padding:0; font-size:12px; }
+  .job label.q { display:grid; gap:3px; font-size:12px; }
+  .job input.edit { width:100%; }
+  table.preview { width:100%; border-collapse:collapse; font-size:12px; }
+  table.preview th, table.preview td { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; overflow-wrap:anywhere; }
+  .ok { color:var(--ok); } .warnc { color:var(--warn); } .errc { color:var(--err); }
+  #csv-text { height:110px; }
 </style>
 </head>
 <body>
@@ -61,6 +83,7 @@
   <header class="bar">
     <strong>Workstation</strong>
     <span id="address" data-testid="address">No page</span>
+    <button id="open-funnel" aria-label="View Job Funnel">View Job Funnel</button>
     <button id="run-all" class="primary" aria-label="Run queue">Run queue</button>
     <button id="pause" aria-label="Pause queue">Pause</button>
   </header>
@@ -84,6 +107,26 @@
   <div class="spacer"></div>
   <span class="badge" id="runner-state">idle</span>
 </aside>
+
+<dialog id="funnel" aria-label="Job Funnel">
+  <div class="fhead">
+    <h3>Job Funnel</h3>
+    <button id="f-add">Add job</button>
+    <button id="f-import">Import CSV</button>
+    <button id="f-close" aria-label="Close funnel">Close</button>
+  </div>
+  <div class="stages" id="f-stages"></div>
+  <div class="ftools">
+    <input id="f-search" type="search" placeholder="Search company, title, URL, notes" aria-label="Search jobs" style="flex:1;min-width:200px">
+    <label><input type="checkbox" id="f-all"> Select all shown</label>
+    <span class="badge" id="f-selected">0 selected</span>
+    <button class="primary" id="f-run">Queue selected</button>
+    <button id="f-review">Rerun validation</button>
+    <button id="f-retry">Retry selected</button>
+    <button class="danger" id="f-delete">Delete selected</button>
+  </div>
+  <div class="fbody" id="f-body"></div>
+</dialog>
 
 <script>
 const $ = (id) => document.getElementById(id)
@@ -169,12 +212,230 @@ for (const b of document.querySelectorAll('#nav [data-view]')) b.onclick = () =>
   renderPanel()
 }
 
+/* ---------- Job Funnel ---------- */
+let funnel = { jobs: [], stages: [], maxRun: 1000 }
+let stageFilter = null, mode = 'list', preview = null, csvSource = ''
+const picked = new Set(), open = new Set()
+
+async function fcall(path, method = 'GET', body) {
+  const res = await fetch(path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { blocked: data.blocked })
+  return data
+}
+const fact = (fn) => async () => {
+  setMsg('')
+  try { await fn() } catch (e) {
+    setMsg(e.message, e.blocked?.map((b) => `${funnel.jobs.find((j) => j.id === b.id)?.title || funnel.jobs.find((j) => j.id === b.id)?.url || b.id}: ${b.reason}`))
+  }
+}
+function setMsg(text, lines = []) {
+  const box = $('f-msg') || $('f-body').insertAdjacentElement('beforebegin', el('div', { id: 'f-msg', className: 'errc', role: 'alert', style: 'padding:4px 16px' }))
+  box.replaceChildren(text, ...lines.map((l) => el('div', { textContent: l })))
+}
+async function loadFunnel() { funnel = await fcall('/api/funnel'); renderFunnel() }
+const stageCounts = () => Object.fromEntries(funnel.stages.map((s) => [s, funnel.jobs.filter((j) => j.stage === s).length]))
+const shownJobs = () => {
+  const q = $('f-search').value.trim().toLowerCase()
+  return funnel.jobs.filter((j) => (!stageFilter || j.stage === stageFilter) &&
+    (!q || [j.company, j.title, j.url, j.notes, j.location].some((v) => (v || '').toLowerCase().includes(q))))
+}
+const LINK_LABEL = { valid: 'Link valid', closed: 'Posting closed', broken: 'Link broken', sign_in: 'Sign-in required', unverified: 'Unverified (may be temporary)' }
+
+function renderFunnel() {
+  const active = document.activeElement
+  if (active && $('f-body').contains(active) && ['INPUT', 'TEXTAREA'].includes(active.tagName) && mode === 'list') return
+  const counts = stageCounts()
+  const stages = $('f-stages'); stages.replaceChildren()
+  const all = el('button', { textContent: `All ${funnel.jobs.length}`, ariaPressed: String(!stageFilter) })
+  all.setAttribute('aria-pressed', String(!stageFilter)); all.onclick = () => { stageFilter = null; renderFunnel() }
+  stages.append(all)
+  for (const s of funnel.stages) {
+    const b = el('button', { textContent: `${s} ${counts[s]}` }); b.dataset.stage = s
+    b.setAttribute('aria-pressed', String(stageFilter === s)); b.onclick = () => { stageFilter = s; renderFunnel() }
+    stages.append(b)
+  }
+  const shown = shownJobs()
+  const n = picked.size
+  $('f-selected').textContent = `${n} selected` + (n > funnel.maxRun ? ` (max ${funnel.maxRun} per run)` : '')
+  $('f-all').checked = shown.length > 0 && shown.every((j) => picked.has(j.id))
+  const body = $('f-body'); body.replaceChildren()
+  if (mode === 'import') return renderImport(body)
+  if (mode === 'add') return renderAdd(body)
+  if (!shown.length) body.append(el('div', { className: 'meta', textContent: funnel.jobs.length ? 'No jobs match.' : 'No jobs yet. Add one or import a CSV.' }))
+  for (const job of shown) body.append(renderJob(job))
+}
+
+function renderJob(job) {
+  const card = el('div', { className: 'job s-' + job.stage }); card.dataset.jobId = job.id; card.dataset.stage = job.stage
+  const box = el('input', { type: 'checkbox', checked: picked.has(job.id), ariaLabel: 'Select job' })
+  box.onchange = () => { box.checked ? picked.add(job.id) : picked.delete(job.id); renderFunnel() }
+  const link = job.link ? el('span', { className: 'badge', textContent: LINK_LABEL[job.link.status] || job.link.status, title: job.link.detail || '' }) : ''
+  const toggle = el('button', { textContent: open.has(job.id) ? 'Hide' : 'Details' })
+  toggle.onclick = () => { open.has(job.id) ? open.delete(job.id) : open.add(job.id); renderFunnel() }
+  card.append(el('div', { className: 'head' }, box,
+    el('span', { className: 't', textContent: [job.company, job.title].filter(Boolean).join(' - ') || job.url }),
+    link, el('span', { className: 'badge', textContent: job.stage }), toggle))
+  card.append(el('div', { className: 'meta', textContent: job.url }))
+  if (job.reason) card.append(el('div', { className: 'reason', textContent: job.reason }))
+  if (job.stage === 'Needs Information' && job.missing?.length) card.append(missingForm(job))
+  if (open.has(job.id)) card.append(jobDetails(job))
+  return card
+}
+
+function missingForm(job) {
+  const form = el('form', { className: 'job' })
+  const fields = job.missing.map((m) => {
+    const input = m.type === 'textarea' ? el('textarea', { ariaLabel: m.label, style: 'height:60px' }) : el('input', { ariaLabel: m.label })
+    const save = el('input', { type: 'checkbox', checked: true })
+    form.append(el('label', { className: 'q' }, el('span', { textContent: `Missing: ${m.label}` }), input),
+      el('label', { className: 'meta' }, save, ' Reuse this answer on other jobs'))
+    return { m, input, save }
+  })
+  form.append(el('button', { className: 'primary', type: 'submit', textContent: 'Save answers and recheck' }))
+  form.onsubmit = (e) => {
+    e.preventDefault()
+    fact(async () => {
+      const answers = fields.filter((f) => f.input.value.trim()).map((f) => ({ key: f.m.key, value: f.input.value, save: f.save.checked }))
+      if (!answers.length) throw new Error('Type an answer first.')
+      await fcall(`/api/funnel/jobs/${job.id}/answers`, 'POST', { answers }); await loadFunnel()
+    })()
+  }
+  return form
+}
+
+function listBlock(title, items) {
+  const known = items?.length
+  return el('div', {}, el('strong', { textContent: title }), known ? el('ul', {}, ...items.map((i) => el('li', { textContent: i }))) : el('div', { className: 'meta', textContent: 'unknown' }))
+}
+
+function jobDetails(job) {
+  const d = job.discovery, wrap = el('div', { className: 'job' })
+  const fields = {}
+  const grid = el('div', { style: 'display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))' })
+  for (const [k, label] of [['url', 'URL'], ['company', 'Company'], ['title', 'Title'], ['location', 'Location'], ['notes', 'Notes']]) {
+    fields[k] = el('input', { className: 'edit', value: job[k] || '', ariaLabel: label, placeholder: label })
+    grid.append(el('label', { className: 'q' }, el('span', { textContent: label }), fields[k]))
+  }
+  const save = el('button', { textContent: 'Save changes' })
+  save.onclick = fact(async () => {
+    const patch = {}; for (const k in fields) if (fields[k].value !== (job[k] || '')) patch[k] = fields[k].value
+    await fcall(`/api/funnel/jobs/${job.id}`, 'PATCH', patch); await loadFunnel()
+  })
+  const busy = ['Queued', 'In Progress'].includes(job.stage)
+  const buttons = el('div', { className: 'row' }, save)
+  const add = (label, fn, props = {}) => { const b = el('button', { textContent: label, ...props }); b.onclick = fact(fn); buttons.append(b) }
+  add('Rerun validation + discovery', () => fcall(`/api/funnel/jobs/${job.id}/review`, 'POST'), { disabled: busy })
+  add('Recheck readiness', async () => { await fcall(`/api/funnel/jobs/${job.id}/recheck`, 'POST'); await loadFunnel() }, { disabled: busy })
+  if (busy) add('Stop', () => fcall(`/api/funnel/jobs/${job.id}/stop`, 'POST'))
+  if (job.stage === 'Failed') add('Retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id] }))
+  if (job.stage === 'Needs Review') {
+    add('Mark submitted', async () => { await fcall(`/api/funnel/jobs/${job.id}/resolve`, 'POST', { outcome: 'submitted' }); await loadFunnel() })
+    add('Confirmed NOT submitted, retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id], confirmNotSubmitted: true }))
+  }
+  add('Delete', async () => { await fcall(`/api/funnel/jobs/${job.id}`, 'DELETE'); await loadFunnel() }, { className: 'danger', disabled: busy })
+  wrap.append(grid, buttons)
+  if (d) {
+    wrap.append(el('div', { className: 'meta', textContent: `Remote policy: ${d.remotePolicy || 'unknown'} | Source: ${d.sourceUrl || job.url} | Checked: ${d.checkedAt ? new Date(d.checkedAt).toLocaleString() : 'unknown'}` }),
+      listBlock('Responsibilities', d.responsibilities), listBlock('Qualifications', d.qualifications),
+      listBlock('Application questions', (d.questions || []).map((q) => `${q.label}${q.required ? ' (required)' : ''}`)))
+  } else wrap.append(el('div', { className: 'meta', textContent: 'No posting details discovered yet.' }))
+  return wrap
+}
+
+function renderAdd(body) {
+  const form = el('form', { className: 'job' })
+  const inputs = {}
+  for (const [k, label] of [['url', 'Job posting URL'], ['company', 'Company (optional)'], ['title', 'Job title (optional)'], ['location', 'Location (optional)'], ['notes', 'Notes (optional)']]) {
+    inputs[k] = el('input', { className: 'edit', ariaLabel: label, required: k === 'url', type: k === 'url' ? 'url' : 'text' })
+    form.append(el('label', { className: 'q' }, el('span', { textContent: label }), inputs[k]))
+  }
+  const cancel = el('button', { type: 'button', textContent: 'Cancel' }); cancel.onclick = () => { mode = 'list'; renderFunnel() }
+  form.append(el('div', { className: 'row' }, el('button', { className: 'primary', type: 'submit', textContent: 'Add job' }), cancel))
+  form.onsubmit = (e) => {
+    e.preventDefault()
+    fact(async () => {
+      const body = {}; for (const k in inputs) if (inputs[k].value.trim()) body[k] = inputs[k].value.trim()
+      await fcall('/api/funnel/jobs', 'POST', body); mode = 'list'; await loadFunnel()
+    })()
+  }
+  body.append(form)
+}
+
+function renderImport(body) {
+  const form = el('div', { className: 'job' })
+  const file = el('input', { type: 'file', accept: '.csv,text/csv', ariaLabel: 'CSV file' })
+  const area = el('textarea', { id: 'csv-text', ariaLabel: 'CSV text', placeholder: 'url,company,title,location,notes\nhttps://job-boards.greenhouse.io/acme/jobs/1,Acme,Developer,Remote,' })
+  area.value = csvSource
+  file.onchange = async () => { area.value = await file.files[0].text() }
+  const check = el('button', { className: 'primary', textContent: 'Preview import' })
+  check.onclick = fact(async () => { csvSource = area.value; preview = await fcall('/api/funnel/preview', 'POST', { csv: csvSource }); renderFunnel() })
+  const cancel = el('button', { textContent: 'Back to jobs' }); cancel.onclick = () => { mode = 'list'; preview = null; renderFunnel() }
+  form.append(el('div', { className: 'meta', textContent: 'Only the url column is required. Optional columns: company, title, location, notes.' }), file, area, el('div', { className: 'row' }, check, cancel))
+  body.append(form)
+  if (!preview) return
+  const s = preview.summary
+  body.append(el('div', { className: 'meta', textContent: `${s.total} rows: ${s.importable} importable, ${s.invalid} invalid, ${s.duplicates} duplicates, ${s.closed} closed, ${s.broken} broken, ${s.signIn} sign-in, ${s.unverified} unverified` }))
+  const table = el('table', { className: 'preview' })
+  table.append(el('thead', {}, el('tr', {}, ...['Row', 'URL', 'Company', 'Title', 'Result'].map((h) => el('th', { textContent: h })))))
+  const tbody = el('tbody')
+  for (const r of preview.rows) {
+    let result, cls = 'ok'
+    if (r.errors.length) { result = r.errors.join(' '); cls = 'errc' }
+    else if (r.duplicate) { result = r.duplicate.of === 'csv' ? `Duplicate of row ${r.duplicate.row}` : 'Already in funnel or tasks'; cls = 'warnc' }
+    else { result = LINK_LABEL[r.link?.status] || 'Not checked'; if (!r.importable) cls = 'errc'; else if (r.link?.status !== 'valid') cls = 'warnc' }
+    tbody.append(el('tr', {}, el('td', { textContent: r.row }), el('td', { textContent: r.url || '' }), el('td', { textContent: r.company || '' }), el('td', { textContent: r.title || '' }), el('td', { className: cls, textContent: result })))
+  }
+  table.append(tbody); body.append(table)
+  const go = el('button', { className: 'primary', textContent: `Import ${s.importable} valid row(s)`, disabled: !s.importable })
+  go.onclick = fact(async () => {
+    const out = await fcall('/api/funnel/import', 'POST', { csv: csvSource })
+    mode = 'list'; preview = null; csvSource = ''; await loadFunnel()
+    setMsg(`Imported ${out.imported}; skipped ${out.skipped.length}.`, out.skipped.map((k) => `Row ${k.row}: ${k.reason}`))
+  })
+  body.append(go)
+}
+
+$('open-funnel').onclick = fact(async () => { mode = 'list'; await loadFunnel(); $('funnel').showModal() })
+$('f-close').onclick = () => $('funnel').close()
+$('f-add').onclick = () => { mode = 'add'; renderFunnel() }
+$('f-import').onclick = () => { mode = 'import'; renderFunnel() }
+$('f-search').oninput = renderFunnel
+$('f-all').onchange = (e) => { for (const j of shownJobs()) e.target.checked ? picked.add(j.id) : picked.delete(j.id); renderFunnel() }
+const bulk = (path, extra = {}) => fact(async () => {
+  if (!picked.size) throw new Error('Select at least one job.')
+  await fcall(path, 'POST', { ids: [...picked], ...extra }); await loadFunnel()
+})
+$('f-run').onclick = fact(async () => {
+  if (!picked.size) throw new Error('Select at least one Ready job.')
+  if (picked.size > funnel.maxRun) throw new Error(`You can queue up to ${funnel.maxRun} jobs per run; ${picked.size} are selected.`)
+  if (!confirm(`Queue ${picked.size} job(s)? They run one at a time and each submit still needs your approval.`)) return
+  await fcall('/api/funnel/run', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
+})
+$('f-review').onclick = bulk('/api/funnel/review')
+$('f-retry').onclick = fact(async () => {
+  if (!picked.size) throw new Error('Select at least one job.')
+  await fcall('/api/funnel/retry', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
+})
+$('f-delete').onclick = fact(async () => {
+  if (!picked.size) throw new Error('Select at least one job.')
+  if (!confirm(`Delete ${picked.size} job(s)?`)) return
+  await fcall('/api/funnel/delete', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
+})
+
 async function init() {
   const state = await api('/api/state')
   tasks = state.tasks; logs = state.logs; runner = state.runner
   if (state.frame) showFrame(state.frame)
   renderTasks(); renderPanel(); renderRunner()
   const events = new EventSource('/api/events')
+  events.addEventListener('job', (e) => {
+    const job = JSON.parse(e.data)
+    if (job.removed) funnel.jobs = funnel.jobs.filter((j) => j.id !== job.id)
+    else { const i = funnel.jobs.findIndex((j) => j.id === job.id); if (i < 0) funnel.jobs.push(job); else funnel.jobs[i] = job }
+    if (job.removed) picked.delete(job.id)
+    if ($('funnel').open && mode === 'list') renderFunnel()
+  })
   events.addEventListener('task', (e) => {
     const task = JSON.parse(e.data)
     if (task.removed) tasks = tasks.filter((t) => t.id !== task.id)

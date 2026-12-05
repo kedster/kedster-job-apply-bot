@@ -37,8 +37,20 @@ Paste job URLs into the task list on the left, then run them one after another f
 
 AI controllers can drive the same features over HTTP bound to localhost: `GET /api` describes the endpoints, `GET /api/state` returns tasks and logs, `GET /api/frame.jpg` returns the latest screenshot, `GET /api/events` streams events, and `POST /api/tasks`, `/api/tasks/:id/queue`, `/stop`, `/approve`, `/reject` and `/api/queue/start|pause` control work. Requests with a foreign Host or Origin header are rejected.
 
+## Job Funnel (CSV import and batch queue)
+
+Click **View Job Funnel** on the dashboard. The modal is searchable, filters by stage, and shows a count per stage: Imported, In Review, Needs Information, Ready, Queued, In Progress, Submitted, Failed, Needs Review.
+
+- **Import CSV**: only a `url` column is required; `company`, `title`, `location` and `notes` are optional (see `examples/jobs.sample.csv`). The preview lists each row number with its validation result, duplicates (inside the CSV and against existing jobs and tasks), and link status: valid, closed, broken, sign-in required, or unverified (may be temporary). Valid rows import even when other rows need fixing.
+- **Discovery**: each reachable posting records company, title, location or remote policy, responsibilities, qualifications and application questions, with the source URL and time checked. Anything not available is shown as `unknown`.
+- **Missing information**: required questions that the profile, résumé, saved answers and per-job answers cannot answer put the job in Needs Information. Answer them in the funnel; tick "Reuse this answer" to save it for other jobs. Readiness is rechecked afterwards.
+- **Queue**: select Ready jobs and queue up to 1,000 per run (the backend rejects more). Jobs run one at a time on the existing runner, and every submit still waits for your approval. One blocked or failed job never stops the rest of the batch. Progress persists in `data/funnel.json`.
+- **Submitted** is set only when a confirmation is detected (a configured `successSelector` or a confirmation message). If a submit was clicked but no confirmation appeared, or the run was interrupted after submit, the job is Needs Review and is never retried automatically; mark it submitted, or confirm it was not submitted before retrying. Failed jobs can be retried individually.
+
+API: `GET /api/funnel`, `POST /api/funnel/preview|import|jobs|review|run|retry|delete`, and `GET|PATCH|DELETE /api/funnel/jobs/:id` with `/review`, `/recheck`, `/stop`, `/answers` and `/resolve`. `GET /api` documents them.
+
 ## Verification and upstream
 
-`npm test` also covers the task store and workstation API. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
+`npm test` also covers the task store, workstation API and job funnel (`funnel.test.mjs` uses a local fixture server and never contacts an employer, including 1,000 jobs queued and 1,001 rejected). In sandboxes without Chrome user namespaces run `CI_NO_SANDBOX=1 npm test`. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
 
 The Greenhouse URL parser and sensitive-question classifier come from [Career Ops](https://github.com/career-ops-hq/career-ops). See [upstream sources and license](upstream/SOURCE.md).
