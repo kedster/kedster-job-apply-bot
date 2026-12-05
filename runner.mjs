@@ -6,6 +6,7 @@ import { clickSubmit, draftAnswer, fillApplication } from './apply.mjs'
 import { greenhouseFields, parseGreenhouse } from './greenhouse.mjs'
 
 const LOG_LIMIT = 500
+const CONFIRMATION_TEXT = 'thank you for (applying|your application)|application (has been |was )?(received|submitted)|successfully submitted'
 
 class Cancelled extends Error {
   constructor() { super('Task was stopped.') }
@@ -44,6 +45,7 @@ export class Runner extends EventEmitter {
   state() {
     return {
       paused: this.paused,
+      concurrency: 1,
       running: this.current?.id ?? null,
       awaitingApproval: this.approval?.task.id ?? null,
       queued: this.store.list().filter((task) => task.status === 'queued').map((task) => task.id),
@@ -108,7 +110,7 @@ export class Runner extends EventEmitter {
   async #runTask(task) {
     this.current = task
     this.#emitState()
-    await this.store.setStatus(task, 'running', { error: null, pending: [] })
+    await this.store.setStatus(task, 'running', { error: null, pending: [], confirmed: false })
     this.log(`Starting "${task.title}"`)
     try {
       await this.#ensureBrowser()
@@ -177,6 +179,7 @@ export class Runner extends EventEmitter {
         const fields = action.fields ?? (parseGreenhouse(task.url) ? greenhouseFields : null)
         if (!fields) throw new Error('This URL has no preset; give the fill action a fields array.')
         const profile = JSON.parse(await readFile(this.profilePath, 'utf8'))
+        if (action.values) profile.values = { ...profile.values, ...action.values }
         const pending = await fillApplication(page, { url: task.url, fields }, profile, this.profilePath, this.draft)
         task.pending = pending
         if (pending.length) this.log(`Review these fields: ${pending.join(', ')}`, 'warn')
@@ -218,12 +221,23 @@ export class Runner extends EventEmitter {
       this.approval = null
     }
     await this.store.setStatus(task, 'running')
+    // From here the application may reach the employer, so a failure is no longer a safe retry.
+    task.submitAttempted = true
+    await this.store.touch(task)
     await clickSubmit(this.page, { url: task.url, submitSelector: action.submitSelector ?? 'button[type=submit]' })
     if (action.successSelector) {
       await this.page.waitForSelector(action.successSelector, { visible: true, timeout: 15_000 })
+      task.confirmed = true
       this.log('The configured confirmation appeared.')
     } else {
-      this.log('Submit clicked. Check the outcome in the workstation.')
+      const seen = await this.page.waitForFunction(
+        (source) => new RegExp(source, 'i').test(document.body?.innerText ?? ''),
+        { timeout: 15_000 },
+        CONFIRMATION_TEXT
+      ).then(() => true, () => false)
+      task.confirmed = seen
+      if (seen) this.log('A submission confirmation message appeared.')
+      else this.log('Submit clicked, but no confirmation was detected. Check the outcome in the workstation.', 'warn')
     }
   }
 

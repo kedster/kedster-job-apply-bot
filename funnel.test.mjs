@@ -1,0 +1,315 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import puppeteer from 'puppeteer'
+import { classifyResponse, extractPosting, fromGreenhouse } from './discovery.mjs'
+import { Funnel, MAX_RUN, missingInfo, parseCsv, parseJobsCsv, urlKey } from './funnel.mjs'
+import { createApp } from './server.mjs'
+import { TaskStore } from './tasks.mjs'
+
+// CI containers often lack the user namespaces Chrome's sandbox needs.
+const launch = () => puppeteer.launch({ headless: true, args: process.env.CI_NO_SANDBOX ? ['--no-sandbox'] : [] })
+
+const until = async (check, timeout = 20_000) => {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    const value = await check()
+    if (value) return value
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  throw new Error('Timed out waiting for condition.')
+}
+
+const form = (extra = '') => `
+  <script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Report Developer',
+    hiringOrganization: { '@type': 'Organization', name: 'Acme' },
+    jobLocation: { address: { addressLocality: 'Chicago', addressRegion: 'IL' } },
+    description: '<p>Hybrid role.</p><h3>Responsibilities</h3><ul><li>Build reports</li></ul><h3>Qualifications</h3><ul><li>JavaScript</li></ul>'
+  })}</script>
+  <form action="/thanks" method="post">
+    <label for="first_name">First name</label><input id="first_name" required>
+    <label for="last_name">Last name</label><input id="last_name" required>
+    <label for="email">Email</label><input id="email" type="email" required>
+    <label for="resume">Resume</label><input id="resume" type="file" required>
+    ${extra}
+    <button type="submit">Submit</button>
+  </form>`
+
+const question = '<label for="q1">Are you authorized to work in the US?</label><input id="q1" required>'
+
+test('CSV parsing handles quotes, blank lines, and column aliases', () => {
+  assert.deepEqual(parseCsv('a,"b,""c""",d\r\n1,2,3\n'), [['a', 'b,"c"', 'd'], ['1', '2', '3']])
+  const rows = parseJobsCsv('\uFEFFJob URL,Company,Job Title,Notes\nhttps://a.example/1,"Acme, Inc",Dev,"two\nlines"\n\n,,,\nhttps://a.example/2\n')
+  assert.deepEqual(rows.map((r) => r.row), [2, 5])
+  assert.equal(rows[0].company, 'Acme, Inc')
+  assert.equal(rows[0].notes, 'two\nlines')
+  assert.throws(() => parseJobsCsv('company,title\nAcme,Dev'), /url/)
+  assert.equal(urlKey('https://A.example/jobs/1/?utm_source=x#top'), urlKey('https://a.example/jobs/1'))
+})
+
+test('link classification separates closed, broken, sign-in, and unverified pages', () => {
+  const kind = (input) => classifyResponse(input).status
+  assert.equal(kind({ status: 404 }), 'broken')
+  assert.equal(kind({ status: 410 }), 'closed')
+  assert.equal(kind({ status: 401 }), 'sign_in')
+  assert.equal(kind({ status: 403 }), 'unverified')
+  assert.equal(kind({ status: 503 }), 'unverified')
+  assert.equal(kind({ status: 200, finalUrl: 'https://boards.greenhouse.io/acme?error=true' }), 'closed')
+  assert.equal(kind({ status: 200, html: '<p>Sorry, this position is no longer available.</p>' }), 'closed')
+  assert.equal(kind({ status: 200, finalUrl: 'https://x.example/login?next=/job' }), 'sign_in')
+  assert.equal(kind({ status: 200, html: '<h1>Dev</h1>' }), 'valid')
+})
+
+test('discovery records posting details, questions, and marks the rest unknown', () => {
+  const found = extractPosting(form(question), 'https://x.example/job')
+  assert.equal(found.company, 'Acme')
+  assert.equal(found.title, 'Report Developer')
+  assert.equal(found.location, 'Chicago, IL')
+  assert.equal(found.remotePolicy, 'Hybrid')
+  assert.deepEqual(found.responsibilities, ['Build reports'])
+  assert.deepEqual(found.qualifications, ['JavaScript'])
+  assert.equal(found.sourceUrl, 'https://x.example/job')
+  assert.ok(Date.parse(found.checkedAt))
+  assert.deepEqual(found.questions.map((q) => [q.label, q.required, q.profileKey]), [
+    ['First name', true, 'firstName'], ['Last name', true, 'lastName'], ['Email', true, 'email'],
+    ['Resume', true, 'resume'], ['Are you authorized to work in the US?', true, null]
+  ])
+  const bare = extractPosting('<html><body>Hello</body></html>', 'https://x.example/')
+  assert.equal(bare.company, 'unknown')
+  assert.equal(bare.location, 'unknown')
+  assert.ok(bare.unknown.includes('responsibilities') && bare.unknown.includes('applicationQuestions'))
+
+  const gh = fromGreenhouse({
+    title: 'Engineer', company_name: 'Acme', location: { name: 'Remote - US' }, content: '&lt;h3&gt;Responsibilities&lt;/h3&gt;&lt;ul&gt;&lt;li&gt;Ship&lt;/li&gt;&lt;/ul&gt;',
+    questions: [{ label: 'Phone', required: true, fields: [{ name: 'phone', type: 'input_text' }] }, { label: 'Visa?', required: false, fields: [{ name: 'question_1', type: 'multi_value_single_select' }] }]
+  }, 'https://job-boards.greenhouse.io/acme/jobs/1')
+  assert.equal(gh.questions[0].profileKey, 'phone')
+  assert.equal(gh.questions[1].selector, null)
+  assert.deepEqual(gh.responsibilities, ['Ship'])
+})
+
+test('missingInfo compares questions with profile, saved, and per-job answers', () => {
+  const job = { answers: {}, discovery: { questions: [
+    { key: 'email', label: 'Email', required: true, type: 'text', profileKey: 'email' },
+    { key: 'visa', label: 'Visa?', required: true, type: 'text', profileKey: null },
+    { key: 'extra', label: 'Extra', required: false, type: 'text', profileKey: null }
+  ] } }
+  assert.deepEqual(missingInfo(job, { values: {} }).map((m) => m.key), ['email', 'visa'])
+  assert.deepEqual(missingInfo(job, { values: { email: 'a@b.c' } }, { visa: 'yes' }), [])
+  job.answers.visa = 'no'
+  assert.deepEqual(missingInfo(job, { values: { email: 'a@b.c' } }), [])
+})
+
+test('the backend queues 1,000 ready jobs and rejects 1,001', async () => {
+  const tasks = new TaskStore()
+  let started = 0
+  const funnel = new Funnel({ tasks, profilePath: '/nonexistent/profile.json', start: () => { started++ } })
+  const discovery = { questions: [{ key: 'email', label: 'Email', required: true, type: 'text', selector: '[id="email"]', profileKey: 'email' }] }
+  const dir = await mkdtemp(join(tmpdir(), 'job-funnel-limit-'))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({ values: { email: 'a@b.c' } }))
+  funnel.profilePath = profilePath
+  for (let i = 0; i < MAX_RUN + 1; i++) {
+    funnel.jobs.push({ id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`, url: `https://jobs.example/${i}`, company: 'Acme', title: `Job ${i}`, stage: 'Ready', answers: {}, missing: [], discovery, taskId: null, attempted: false })
+  }
+  const ids = funnel.list().map((job) => job.id)
+  await assert.rejects(funnel.run(ids), (error) => error.status === 400 && /up to 1,000 jobs per run; 1,001 were selected/.test(error.message))
+  assert.equal(tasks.list().length, 0)
+  await funnel.run(ids.slice(0, MAX_RUN))
+  assert.equal(tasks.list().length, MAX_RUN)
+  assert.equal(funnel.counts().stages.Queued, MAX_RUN)
+  assert.equal(funnel.counts().stages.Ready, 1)
+  assert.equal(started, 1)
+  await rm(dir, { recursive: true, force: true })
+})
+
+test('a submit that may have gone through is flagged, never resubmitted, and Submitted needs confirmation', async () => {
+  const tasks = new TaskStore()
+  const funnel = new Funnel({ tasks, start: () => {} })
+  const discovery = { questions: [] }
+  const make = (n) => ({ id: `00000000-0000-4000-8000-00000000000${n}`, url: `https://jobs.example/${n}`, stage: 'Queued', answers: {}, missing: [], discovery, taskId: null, attempted: false })
+  const [a, b, c] = [make(1), make(2), make(3)]
+  funnel.jobs.push(a, b, c)
+  const [ta, tb, tc] = await tasks.createBatch([a, b, c].map((job) => ({ url: job.url, autoQueue: true })))
+  a.taskId = ta.id; b.taskId = tb.id; c.taskId = tc.id
+
+  await tasks.setStatus(ta, 'done', { confirmed: true, submitAttempted: true })
+  assert.equal(a.stage, 'Submitted')
+  await tasks.setStatus(tb, 'done', { confirmed: false, submitAttempted: true })
+  assert.equal(b.stage, 'Needs Review')
+  await tasks.setStatus(tc, 'failed', { error: 'boom', submitAttempted: false })
+  assert.equal(c.stage, 'Failed')
+
+  await assert.rejects(funnel.retry([a.id]), /cannot be retried/)
+  await assert.rejects(funnel.retry([b.id]), (error) => error.blocked[0].reason.includes('may already have occurred'))
+  await tasks.setStatus(ta, 'failed') // a stale event must not demote a submitted job
+  assert.equal(a.stage, 'Submitted')
+  await funnel.resolve(b.id, 'not_submitted')
+  assert.equal(b.stage, 'Failed')
+  assert.equal(tb.submitAttempted, false)
+})
+
+test('funnel flow: preview, import, discovery, answers, queue, approval, and retry', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-funnel-app-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  await writeFile(join(dir, 'resume.txt'), 'Sample resume')
+  await writeFile(join(dir, 'profile.json'), JSON.stringify({
+    values: { firstName: 'Jordan', lastName: 'Example', email: 'jordan@example.com', resume: 'resume.txt' }
+  }))
+
+  const submissions = []
+  const board = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    const path = req.url.split('?')[0]
+    if (req.method === 'POST') { submissions.push(path); res.end('<h1>Thank you for applying</h1>'); return }
+    if (path === '/job/ok') res.end(form())
+    else if (path === '/job/needs') res.end(form(question))
+    else if (path === '/job/needs2') res.end(form(question))
+    else if (path === '/job/closed') { res.statusCode = 410; res.end('gone') }
+    else if (path === '/job/login') { res.statusCode = 401; res.end('sign in') }
+    else if (path === '/job/flaky') { res.statusCode = 503; res.end('later') }
+    else { res.statusCode = 404; res.end('missing') }
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => board.close())
+  const origin = `http://127.0.0.1:${board.address().port}`
+
+  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath: join(dir, 'profile.json'), launch })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  const call = async (path, method = 'GET', body) => {
+    const res = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) })
+    return { status: res.status, body: await res.json() }
+  }
+  const stageOf = async (id) => (await call(`/api/funnel/jobs/${id}`)).body.stage
+  const settle = () => app.funnel.settled()
+
+  const csv = [
+    'url,company,job title,location,notes',
+    `${origin}/job/ok,Acme,,Chicago,first`,
+    `${origin}/job/ok?utm_source=newsletter,Acme,Duplicate,,`,
+    `${origin}/job/missing,Ghost,Gone,,`,
+    `${origin}/job/needs,Acme,Analyst,,`,
+    `${origin}/job/needs2,Acme,Analyst II,,`,
+    `${origin}/job/closed,Acme,Old,,`,
+    `${origin}/job/login,Acme,Private,,`,
+    `${origin}/job/flaky,Acme,Flaky,,`,
+    'not a url,Bad,Row,,'
+  ].join('\n')
+
+  assert.match((await fetch(base + '/')).headers.get('content-type'), /html/)
+  assert.equal((await call('/api/funnel/preview', 'POST', { csv: 'company\nAcme' })).status, 400)
+  const preview = (await call('/api/funnel/preview', 'POST', { csv })).body
+  const byRow = Object.fromEntries(preview.rows.map((row) => [row.row, row]))
+  assert.equal(byRow[2].link.status, 'valid')
+  assert.deepEqual(byRow[3].duplicate, { of: 'csv', row: 2 })
+  assert.equal(byRow[4].link.status, 'broken')
+  assert.equal(byRow[7].link.status, 'closed')
+  assert.equal(byRow[8].link.status, 'sign_in')
+  assert.equal(byRow[9].link.status, 'unverified')
+  assert.match(byRow[10].errors[0], /valid url/i)
+  assert.deepEqual(
+    { importable: preview.summary.importable, duplicates: preview.summary.duplicates, invalid: preview.summary.invalid, closed: preview.summary.closed, broken: preview.summary.broken, signIn: preview.summary.signIn, unverified: preview.summary.unverified },
+    { importable: 5, duplicates: 1, invalid: 1, closed: 1, broken: 1, signIn: 1, unverified: 1 }
+  )
+  assert.equal((await call('/api/funnel')).body.jobs.length, 0, 'preview imports nothing')
+
+  const imported = await call('/api/funnel/import', 'POST', { csv })
+  assert.equal(imported.status, 201)
+  assert.equal(imported.body.imported, 5)
+  assert.deepEqual(imported.body.skipped.map((s) => s.row), [3, 4, 7, 10])
+  await settle()
+
+  const jobs = Object.fromEntries((await call('/api/funnel')).body.jobs.map((job) => [job.title || job.discovery?.title, job]))
+  const ok = jobs['Report Developer']
+  assert.equal(ok.stage, 'Ready')
+  assert.equal(ok.company, 'Acme')
+  assert.equal(ok.discovery.sourceUrl, `${origin}/job/ok`)
+  assert.deepEqual(ok.discovery.responsibilities, ['Build reports'])
+  const needs = jobs.Analyst
+  assert.equal(needs.stage, 'Needs Information')
+  assert.deepEqual(needs.missing.map((m) => m.label), ['Are you authorized to work in the US?'])
+  assert.equal(jobs['Analyst II'].stage, 'Needs Information')
+  assert.equal(jobs.Private.stage, 'Needs Review')
+  assert.match(jobs.Private.reason, /sign-in/)
+  assert.equal(jobs.Flaky.stage, 'Needs Review')
+  assert.match(jobs.Flaky.reason, /could not be verified/)
+  assert.equal((await call('/api/funnel')).body.counts.stages['Needs Information'], 2)
+
+  // Jobs with unanswered required questions cannot be queued.
+  const blocked = await call('/api/funnel/run', 'POST', { ids: [ok.id, needs.id] })
+  assert.equal(blocked.status, 409)
+  assert.equal(blocked.body.blocked[0].id, needs.id)
+  assert.equal((await call('/api/tasks')).body.length, 0)
+
+  // Answer once, reuse on the other job, and readiness is rechecked.
+  assert.equal((await call(`/api/funnel/jobs/${needs.id}/answers`, 'POST', { answers: [{ key: 'nope', value: 'x' }] })).status, 400)
+  const answered = await call(`/api/funnel/jobs/${needs.id}/answers`, 'POST', { answers: [{ key: needs.missing[0].key, value: 'Yes', save: true }] })
+  assert.equal(answered.body.stage, 'Ready')
+  assert.equal(await stageOf(jobs['Analyst II'].id), 'Ready')
+
+  // CRUD: add, edit, delete.
+  const added = await call('/api/funnel/jobs', 'POST', { url: `${origin}/job/ok`, title: 'dup' })
+  assert.equal(added.status, 409)
+  const fresh = (await call('/api/funnel/jobs', 'POST', { url: `${origin}/job/closed` })).body
+  await settle()
+  assert.equal(await stageOf(fresh.id), 'Needs Review')
+  const fixed = await call(`/api/funnel/jobs/${fresh.id}`, 'PATCH', { url: `${origin}/job/ok?variant=b`, notes: 'corrected' })
+  assert.equal(fixed.body.notes, 'corrected')
+  await settle()
+  assert.equal(await stageOf(fresh.id), 'Ready')
+  assert.equal((await call(`/api/funnel/jobs/${fresh.id}`, 'DELETE')).status, 200)
+  assert.equal((await call(`/api/funnel/jobs/${fresh.id}`)).status, 404)
+
+  // Queue the three ready jobs; every submit still waits for approval.
+  const ready = [ok.id, needs.id, jobs['Analyst II'].id]
+  const run = await call('/api/funnel/run', 'POST', { ids: ready })
+  assert.equal(run.status, 202)
+  assert.ok(run.body.count >= 1)
+
+  let rejected = false
+  await until(async () => {
+    const waiting = (await call('/api/tasks')).body.find((task) => task.status === 'awaiting_approval')
+    if (waiting) {
+      if (!rejected && waiting.url === ok.url) {
+        rejected = true
+        await call(`/api/tasks/${waiting.id}/reject`, 'POST')
+      } else await call(`/api/tasks/${waiting.id}/approve`, 'POST')
+    }
+    const stages = await Promise.all(ready.map(stageOf))
+    return stages.every((stage) => ['Submitted', 'Failed'].includes(stage))
+  }, 60_000)
+
+  assert.equal(await stageOf(ok.id), 'Failed')
+  assert.equal(await stageOf(needs.id), 'Submitted')
+  assert.equal(await stageOf(jobs['Analyst II'].id), 'Submitted')
+  assert.match((await call(`/api/funnel/jobs/${ok.id}`)).body.reason, /rejected/)
+  assert.equal(submissions.length, 2)
+
+  // Retry only the failed job; completed applications are not resubmitted.
+  assert.equal((await call('/api/funnel/retry', 'POST', { ids: [needs.id] })).status, 409)
+  assert.equal((await call('/api/funnel/retry', 'POST', { ids: [ok.id] })).status, 202)
+  await until(async () => {
+    const waiting = (await call('/api/tasks')).body.find((task) => task.status === 'awaiting_approval')
+    if (waiting) await call(`/api/tasks/${waiting.id}/approve`, 'POST')
+    return (await stageOf(ok.id)) === 'Submitted'
+  }, 30_000)
+  assert.equal(submissions.length, 3)
+  assert.equal((await call('/api/funnel')).body.counts.stages.Submitted, 3)
+
+  // Progress is persisted for the next session.
+  await app.funnel.save()
+  const reopened = new Funnel({ file: join(dir, 'funnel.json'), tasks: new TaskStore(join(dir, 'tasks.json')) })
+  await reopened.tasks.load()
+  await reopened.load()
+  assert.equal(reopened.counts().stages.Submitted, 3)
+  assert.equal(reopened.answers['are-you-authorized-to-work-in-the-us'], 'Yes')
+})

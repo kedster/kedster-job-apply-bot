@@ -46,6 +46,13 @@ export function normalizeAction(raw) {
     if (!Array.isArray(raw.fields)) throw new Error('fields must be an array.')
     action.fields = raw.fields
   }
+  if (type === 'fill' && raw.values !== undefined) {
+    const entries = raw.values && typeof raw.values === 'object' && !Array.isArray(raw.values) ? Object.entries(raw.values) : null
+    if (!entries || entries.length > 200 || entries.some(([key, value]) => key.length > 200 || typeof value !== 'string' || value.length > 5000)) {
+      throw new Error('values must be an object of up to 200 string answers.')
+    }
+    action.values = Object.fromEntries(entries)
+  }
   if (type === 'submit') {
     if (raw.submitSelector !== undefined) action.submitSelector = text(raw.submitSelector, 'submitSelector', 500)
     if (raw.successSelector !== undefined) action.successSelector = text(raw.successSelector, 'successSelector', 500)
@@ -77,8 +84,14 @@ export class TaskStore extends EventEmitter {
     // A restart cannot resume a browser session; return interrupted work to the queue.
     for (const task of this.tasks) {
       if (task.status === 'running' || task.status === 'awaiting_approval') {
-        task.status = 'queued'
-        for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
+        if (task.submitAttempted) {
+          // Submit may already have gone through; never rerun it automatically.
+          task.status = 'failed'
+          task.error = 'Interrupted after submit was attempted. Check the employer confirmation before retrying.'
+        } else {
+          task.status = 'queued'
+          for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
+        }
       }
     }
   }
@@ -104,7 +117,7 @@ export class TaskStore extends EventEmitter {
     return task
   }
 
-  async create({ url, title, actions, autoQueue = false } = {}) {
+  #build({ url, title, actions, autoQueue = false } = {}) {
     const safeUrl = assertHttpUrl(url)
     const rawActions = actions ?? defaultActions(safeUrl)
     if (!Array.isArray(rawActions) || rawActions.length > 50) throw new Error('actions must be an array of up to 50 items.')
@@ -116,12 +129,28 @@ export class TaskStore extends EventEmitter {
       actions: rawActions.map(normalizeAction),
       pending: [],
       error: null,
+      confirmed: false,
+      submitAttempted: false,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }
+    return task
+  }
+
+  async create(input) {
+    const task = this.#build(input)
     this.tasks.push(task)
     await this.#changed(task)
     return task
+  }
+
+  /** Create many tasks with one save; validates everything before adding any. */
+  async createBatch(inputs) {
+    const created = inputs.map((input) => this.#build(input))
+    this.tasks.push(...created)
+    for (const task of created) this.emit('change', task)
+    await this.save()
+    return created
   }
 
   async update(id, patch) {

@@ -1,0 +1,5 @@
+url,company,title,location,notes
+http://127.0.0.1:4000/jobs/valid,Acme,Report Developer,Chicago,Ready once your profile has the basics
+http://127.0.0.1:4000/jobs/valid/,Acme,Report Developer (duplicate),Chicago,Same posting as row 2
+http://127.0.0.1:4000/jobs/gone,Globex,Analyst,,Returns 404 so the link is broken
+http://127.0.0.1:4000/jobs/question,Initech,Support Engineer,Remote,Asks a question your profile cannot answer
