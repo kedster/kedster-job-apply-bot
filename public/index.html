@@ -575,6 +575,7 @@ function jobDetails(job) {
   const buttons = el('div', { className: 'row' }, save)
   const add = (label, fn, props = {}) => { const b = el('button', { textContent: label, ...props }); b.onclick = fact(fn); buttons.append(b) }
   add('Rerun validation + discovery', () => fcall(`/api/funnel/jobs/${job.id}/review`, 'POST'), { disabled: busy })
+  add('Open Chrome review tab', () => fcall(`/api/funnel/jobs/${job.id}/focus`, 'POST'))
   add('Recheck readiness', async () => { await fcall(`/api/funnel/jobs/${job.id}/recheck`, 'POST'); await loadFunnel() }, { disabled: busy })
   if (busy) add('Stop', () => fcall(`/api/funnel/jobs/${job.id}/stop`, 'POST'))
   if (job.stage === 'Failed') add('Retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id] }))
@@ -588,7 +589,9 @@ function jobDetails(job) {
     wrap.append(el('div', { className: 'meta', textContent: `Remote policy: ${d.remotePolicy || 'unknown'} | Source: ${d.sourceUrl || job.url} | Checked: ${d.checkedAt ? new Date(d.checkedAt).toLocaleString() : 'unknown'}` }),
       listBlock('Responsibilities', d.responsibilities), listBlock('Qualifications', d.qualifications),
       listBlock('Application questions', (d.questions || []).map((q) => `${q.label}${q.required ? ' (required)' : ''}`)))
-  } else wrap.append(el('div', { className: 'meta', textContent: 'No posting details discovered yet.' }))
+  } else wrap.append(el('div', { className: 'meta', textContent: job.reviewPages?.length
+    ? `Chrome captured ${job.reviewPages.length} page(s). Open the review tab to see the current screen.`
+    : 'No posting details discovered yet.' }))
   return wrap
 }
 
@@ -684,7 +687,7 @@ function renderImport(body) {
   area.value = csvSource
   file.onchange = async () => { area.value = await file.files[0].text() }
   const check = el('button', { className: 'primary', textContent: 'Preview import' })
-  check.onclick = fact(async () => { csvSource = area.value; preview = await fcall('/api/funnel/preview', 'POST', { csv: csvSource }); renderFunnel() })
+  check.onclick = fact(async () => { csvSource = area.value; preview = await fcall('/api/funnel/preview', 'POST', { csv: csvSource, validate: false }); renderFunnel() })
   const cancel = el('button', { textContent: 'Back to jobs' }); cancel.onclick = () => { mode = 'list'; preview = null; renderFunnel() }
   form.append(el('div', { className: 'meta', textContent: 'Only the url column is required. Optional columns: company, title, location, notes.' }), file, area, el('div', { className: 'row' }, check, cancel))
   body.append(form)

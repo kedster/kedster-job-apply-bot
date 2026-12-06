@@ -196,9 +196,9 @@ export async function previewCsv(text, { existing = new Map(), checkLink, valida
  * path (and the same approval gate) as tasks added individually.
  */
 export class Funnel extends EventEmitter {
-  constructor({ file, tasks, profilePath = 'profile.json', checkLink = defaultCheckLink, discover = defaultDiscover, start = () => {}, stop = async () => {}, concurrency = 4 } = {}) {
+  constructor({ file, tasks, profilePath = 'profile.json', checkLink = defaultCheckLink, discover = defaultDiscover, browserReview, start = () => {}, stop = async () => {}, concurrency = 4 } = {}) {
     super()
-    Object.assign(this, { file, tasks, profilePath, checkLink, discover, start, stop, concurrency })
+    Object.assign(this, { file, tasks, profilePath, checkLink, discover, browserReview, start, stop, concurrency })
     this.jobs = []
     this.answers = {}
     this.inflight = new Set()
@@ -378,17 +378,22 @@ export class Funnel extends EventEmitter {
 
   /** Preview a CSV without importing anything. */
   preview(csv, options = {}) {
+    const { cachedOnly, ...previewOptions } = options
     return previewCsv(csv, {
       existing: this.#existingKeys(),
-      checkLink: (url) => this.#check(url, false),
+      checkLink: (url) => {
+        if (!cachedOnly) return this.#check(url, false)
+        const cached = this.linkCache.get(url)
+        return cached && Date.now() - cached.at < 300_000 ? cached.result : null
+      },
       concurrency: this.concurrency * 2,
-      ...options
+      ...previewOptions
     })
   }
 
   /** Import every valid row (optionally only the listed row numbers); other rows are reported. */
   async importCsv(csv, { rows: only } = {}) {
-    const { rows, summary } = await this.preview(csv)
+    const { rows, summary } = await this.preview(csv, { cachedOnly: Boolean(this.browserReview) })
     const imported = []
     const skipped = []
     for (const row of rows) {
@@ -456,18 +461,21 @@ export class Funnel extends EventEmitter {
     if (BUSY.has(job.stage) || job.stage === 'Submitted') throw fail(409, `A ${job.stage.toLowerCase()} job cannot be reviewed.`)
     if (job.attempted) throw fail(409, 'Submission may already have occurred. Resolve that before reviewing.')
     const token = randomUUID()
-    await this.#set(job, 'In Review', 'Checking the link and reading the posting.', { reviewToken: token })
+    await this.#set(job, 'In Review', this.browserReview ? 'Opening the posting in Chrome.' : 'Checking the link and reading the posting.', { reviewToken: token })
     const current = () => this.jobs.includes(job) && job.reviewToken === token
     try {
-      const result = await this.#check(job.url, fresh)
+      const browser = this.browserReview ? await this.browserReview(job.id, job.url) : null
+      const result = browser?.browserLink ?? await this.#check(job.url, fresh)
       if (!current()) return job
-      job.link = { ...result, checkedAt: new Date().toISOString() }
+      job.link = { status: result.status, detail: result.detail, checkedAt: new Date().toISOString() }
       if (result.status !== 'valid') {
+        if (browser?.pages) job.reviewPages = browser.pages
         await this.#set(job, 'Needs Review', `${LINK_REASONS[result.status]}. ${result.detail}`)
         return job
       }
-      const found = await this.discover(job.url)
+      const { browserLink: _browserLink, ...found } = browser ?? await this.discover(job.url)
       if (!current()) return job
+      delete job.reviewPages
       job.discovery = found
       const linked = job.taskId && this.tasks.list().find((task) => task.id === job.taskId && task.url === job.url)
       if (linked && found.pages?.length) await this.tasks.update(linked.id, {}, found.pages.map(copyPageText))

@@ -278,6 +278,53 @@ test('a submit that may have gone through is flagged, never resubmitted, and Sub
   assert.equal(tb.submitAttempted, false)
 })
 
+test('browser review keeps one tab per job and respects a site rate limit', async (t) => {
+  const requests = []
+  const board = createServer((req, res) => {
+    requests.push({ path: req.url, preflight: /posting check/.test(req.headers['user-agent']) })
+    res.setHeader('Content-Type', 'text/html')
+    if (/posting check/.test(req.headers['user-agent'])) {
+      res.statusCode = 403
+      return res.end('Blocked HTTP check')
+    }
+    if (req.url === '/limited') {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '120')
+      return res.end('<h1>Too many requests</h1>')
+    }
+    res.end('<title>Chrome application</title><form><label>Email <input type="email" required></label></form>')
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => board.close())
+  const app = await createApp({ launch })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const origin = `http://127.0.0.1:${board.address().port}`
+  const url = `${origin}/posting`
+  await app.funnel.importCsv(`url\n${url}`)
+  await app.funnel.settled()
+  const [posting] = app.funnel.list()
+  assert.equal(posting.link.status, 'valid')
+  assert.equal(posting.discovery.pages.length, 1)
+  assert.ok(!requests.some((request) => request.preflight))
+  const [tab] = (await app.runner.browser.pages()).filter((page) => page.url() === url)
+  assert.ok(tab)
+  await app.funnel.review(posting.id)
+  assert.deepEqual((await app.runner.browser.pages()).filter((page) => page.url() === url), [tab])
+  const focus = await fetch(`http://127.0.0.1:${app.server.address().port}/api/funnel/jobs/${posting.id}/focus`, { method: 'POST' })
+  assert.equal(focus.status, 200)
+  const throttled = await app.funnel.create({ url: `${origin}/limited` })
+  await app.funnel.settled()
+  assert.equal(throttled.link.status, 'unverified')
+  assert.equal(throttled.reviewPages.length, 1)
+  const next = await app.funnel.create({ url: `${origin}/next` })
+  await app.funnel.settled()
+  assert.match(next.reason, /retried after/)
+  assert.ok(!requests.some((request) => request.path === '/next'))
+})
+
 test('funnel flow: preview, import, discovery, answers, queue, approval, and retry', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-funnel-app-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
@@ -412,6 +459,7 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   assert.equal(submissions.length, 0)
   const tabs = await app.runner.browser.pages()
   const okTab = tabs.find((page) => page.url() === ok.url)
+  assert.equal(tabs.filter((page) => page.url() === ok.url).length, 1)
   await okTab.bringToFront()
   assert.equal(await okTab.$eval('#resume', (input) => input.files[0].name), 'selected.txt')
   for (const tab of [tabs.find((page) => page.url() === needs.url), tabs.find((page) => page.url().endsWith('/needs2/apply'))]) {

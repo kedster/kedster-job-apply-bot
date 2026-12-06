@@ -44,7 +44,7 @@ class Handoff extends Error {
  * `log`, `frame`, and `state` events for the workstation view.
  */
 export class Runner extends EventEmitter {
-  constructor(store, { profilePath = 'profile.json', draft = draftAnswer, launch, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback, pacer = new ApplicationPacer(), fieldDelay = 250, emailWait = 90_000 } = {}) {
+  constructor(store, { profilePath = 'profile.json', draft = draftAnswer, launch, takeTab = () => null, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback, pacer = new ApplicationPacer(), fieldDelay = 250, emailWait = 90_000 } = {}) {
     super()
     this.store = store
     this.profilePath = resolve(profilePath)
@@ -53,6 +53,7 @@ export class Runner extends EventEmitter {
     this.planner = planner
     this.reportFailure = reportFailure
     this.launch = launch ?? connectChrome
+    this.takeTab = takeTab
     this.ownsBrowser = Boolean(launch)
     this.pacer = pacer
     const spaceFields = fieldPacer(fieldDelay)
@@ -147,10 +148,16 @@ export class Runner extends EventEmitter {
   }
 
   async #ensureBrowser() {
-    if (this.browser?.connected) return
-    this.browser = await this.launch()
-    this.browser.on('disconnected', () => { this.browser = null; this.page = null; this.pageTaskId = null })
+    if (this.browser?.connected) return this.browser
+    this.connecting ??= this.launch().then((browser) => {
+      this.browser = browser
+      browser.on('disconnected', () => { this.browser = null; this.page = null; this.pageTaskId = null })
+      return browser
+    }).finally(() => { this.connecting = null })
+    return this.connecting
   }
+
+  getBrowser() { return this.#ensureBrowser() }
 
   async capturePage(id) {
     const page = this.page
@@ -455,7 +462,7 @@ export class Runner extends EventEmitter {
       if (this.page && this.page !== handoff?.page && !this.page.isClosed() &&
           !this.preparedPages.has(this.page) && ![...this.parked.values()].some((parked) => parked.page === this.page)) await this.page.close()
       this.pageTaskId = null
-      this.page = handoff?.page ?? await this.browser.newPage()
+      this.page = handoff?.page ?? this.takeTab(task) ?? await this.browser.newPage()
       this.pageTaskId = task.id
       if (!handoff) {
         const page = this.page
@@ -727,6 +734,7 @@ export class Runner extends EventEmitter {
   async focusPrepared(id) {
     const parked = this.parked.get(id)
     if (parked && !parked.page.isClosed()) return parked.page.bringToFront()
+    if (this.pageTaskId === id && this.page && !this.page.isClosed()) return this.page.bringToFront()
     const entry = [...this.preparedPages].find(([, prepared]) => prepared.task.id === id)
     if (!entry) throw Object.assign(new Error('The prepared Chrome tab is no longer tracked.'), { status: 409 })
     await entry[0].bringToFront()

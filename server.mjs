@@ -99,7 +99,46 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     throw new Error('FIELD_DELAY_MS and EMAIL_VERIFICATION_WAIT_MS must be valid millisecond counts.')
   }
   const pacer = new ApplicationPacer(dataFile && resolve(dirname(dataFile), 'application-pacing.json'), applicationLimit)
-  const runner = new Runner(store, { profilePath, draft, launch, aiAssist, planner, reportFailure, training, inventories, feedback, pacer, fieldDelay, emailWait })
+  const reviewTabs = new Map()
+  const takeTab = (task) => {
+    const job = funnel.list().find((candidate) => candidate.taskId === task.id)
+    const page = reviewTabs.get(job?.id)
+    if (!page || page.isClosed()) return null
+    reviewTabs.delete(job.id)
+    return page
+  }
+  const runner = new Runner(store, { profilePath, draft, launch, takeTab, aiAssist, planner, reportFailure, training, inventories, feedback, pacer, fieldDelay, emailWait })
+  const reviewCooldowns = new Map()
+  let reviewTail = Promise.resolve()
+  const browserReview = (id, url) => {
+    const inspection = reviewTail.then(async () => {
+      const origin = new URL(url).origin
+      const until = reviewCooldowns.get(origin)
+      if (until > Date.now()) return {
+        browserLink: { status: 'unverified', detail: `Chrome received HTTP 429 from this site. Review can be retried after ${new Date(until).toLocaleTimeString()}.` }
+      }
+      const browser = await runner.getBrowser()
+      let page = reviewTabs.get(id)
+      if (!page || page.isClosed()) {
+        page = await browser.newPage()
+        reviewTabs.set(id, page)
+        page.once('close', () => {
+          if (reviewTabs.get(id) === page) reviewTabs.delete(id)
+        })
+      }
+      runner.log('Opening a posting in its Chrome review tab.', 'info', null)
+      const found = await defaultDiscover(url, { page, browserReview: true })
+      if (found.browserLink.rateLimited) {
+        const retry = found.browserLink.retryAfter
+        const next = /^\d+$/.test(retry ?? '') ? Date.now() + Number(retry) * 1000 : Date.parse(retry)
+        reviewCooldowns.set(origin, Math.max(Date.now() + 60_000, Number.isFinite(next) ? next : Date.now() + 300_000))
+      }
+      runner.log(`Chrome review recorded ${found.browserLink.status} and ${found.pages.length} page capture(s).`, 'info', null)
+      return found
+    })
+    reviewTail = inspection.catch(() => {})
+    return inspection
+  }
   const clients = new Set()
   const broadcast = (event, data) => {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
@@ -111,13 +150,16 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     profilePath: profilePath ?? 'profile.json',
     checkLink,
     discover: discover ?? ((url) => defaultDiscover(url, { launch })),
+    browserReview: !checkLink && !discover ? browserReview : undefined,
     concurrency: 1,
     start: () => runner.start(),
     stop: (taskId) => runner.stop(taskId)
   })
   await funnel.load()
-  const discoveryPages = (task) => funnel.list().find((job) =>
-    job.taskId === task.id || (!job.taskId && job.url === task.url))?.discovery?.pages
+  const discoveryPages = (task) => {
+    const job = funnel.list().find((job) => job.taskId === task.id || (!job.taskId && job.url === task.url))
+    return job?.reviewPages?.length ? job.reviewPages : job?.discovery?.pages
+  }
   const pageHistory = (discovered, captured) => [...(discovered ?? []), ...captured]
     .sort((left, right) => (left.capturedAt ?? '').localeCompare(right.capturedAt ?? ''))
   funnel.on('change', (job) => broadcast('job', job))
@@ -171,6 +213,14 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
       return send(response, 200, { ok: true })
     }
     if (method === 'POST') {
+      if (verb === 'focus') {
+        const job = funnel.get(id)
+        const page = reviewTabs.get(id)
+        if (page && !page.isClosed()) await page.bringToFront()
+        else if (job.taskId) await runner.focusPrepared(job.taskId)
+        else return send(response, 409, { error: 'Run discovery to open a Chrome review tab for this job.' })
+        return send(response, 200, { ok: true })
+      }
       if (verb === 'review') {
         funnel.reviewMany([id])
         return send(response, 202, funnel.get(id))

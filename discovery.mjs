@@ -2,6 +2,7 @@ import { parseGreenhouse } from './greenhouse.mjs'
 import { connectChrome, releaseChrome } from './chrome.mjs'
 import { applicationLink } from './assist.mjs'
 import { inspectPage } from './page-inventory.mjs'
+import { browserGate, GATE_MESSAGES } from './browser-gates.mjs'
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; job-apply-bot/1.0; posting check)'
 const MAX_HTML = 500_000
@@ -273,22 +274,39 @@ export function extractPosting(html, url, questions = formQuestions(html)) {
   }, url)
 }
 
-export async function defaultDiscover(url, { launch } = {}) {
-  const browser = await (launch ?? connectChrome)()
-  let page
+export async function defaultDiscover(url, { launch, page, browserReview = false } = {}) {
+  const browser = page ? null : await (launch ?? connectChrome)()
   try {
-    page = await browser.newPage()
+    page ??= await browser.newPage()
     const pages = []
     const origin = new URL(url).origin
+    let browserLink
     const capture = async (target) => {
-      const response = await page.goto(target, { waitUntil: 'networkidle2', timeout: 30_000 })
-      if (response && !response.ok()) throw new Error(`The page returned HTTP ${response.status()}.`)
-      if (new URL(page.url()).origin !== origin) throw new Error('The application redirected to another site. Add the direct application URL.')
+      const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      if (!response || response.ok()) await page.waitForNetworkIdle({ idleTime: 500, timeout: 3000 }).catch(() => {})
       const inventory = await inspectPage(page)
       pages.push({ capturedAt: new Date().toISOString(), ...inventory })
+      if (browserReview) {
+        const status = response?.status() ?? 200
+        const gate = await browserGate(page)
+        browserLink = gate
+          ? { status: gate === 'login' ? 'sign_in' : 'unverified', detail: GATE_MESSAGES[gate].replace(', then choose Continue.', ', then rerun discovery.') }
+          : classifyResponse({ status, finalUrl: page.url(), html: await page.content() })
+        if (status === 403 && !gate) browserLink.detail = 'Chrome received HTTP 403. Open the review tab to inspect the access message.'
+        if (status === 429) {
+          browserLink = { ...classifyResponse({ status }), rateLimited: true, retryAfter: response.headers()['retry-after'] }
+        }
+        if (browserLink.status === 'valid' && new URL(page.url()).origin !== origin) {
+          browserLink = { status: 'unverified', detail: 'Chrome was redirected to another site. Review the tab and use the direct application URL.' }
+        }
+        return inventory
+      }
+      if (response && !response.ok()) throw new Error(`The page returned HTTP ${response.status()}.`)
+      if (new URL(page.url()).origin !== origin) throw new Error('The application redirected to another site. Add the direct application URL.')
       return inventory
     }
     let inventory = await capture(url)
+    if (browserLink && browserLink.status !== 'valid') return { browserLink, pages }
     const posting = extractPosting(await page.content(), url, [])
     const fields = (snapshot) => snapshot.entries.filter((entry) =>
       (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.siteControl && !entry.disabled && !entry.readOnly)
@@ -296,6 +314,7 @@ export async function defaultDiscover(url, { launch } = {}) {
       const target = await applicationLink(page, origin)
       if (target) inventory = await capture(target)
     }
+    if (browserLink && browserLink.status !== 'valid') return { browserLink, pages }
     const questions = fields(inventory).map((field) => ({
       name: field.id ?? field.name ?? undefined,
       label: field.label || field.name || `Field ${field.number}`,
@@ -310,10 +329,13 @@ export async function defaultDiscover(url, { launch } = {}) {
       unknown: posting.unknown.filter((key) => key !== 'applicationQuestions' || !questions.length),
       questions: buildQuestions(questions),
       applicationUrl: page.url(),
+      ...(browserLink ? { browserLink } : {}),
       pages
     }
   } finally {
-    await page?.close().catch(() => {})
-    await releaseChrome(browser, Boolean(launch))
+    if (browser) {
+      await page?.close().catch(() => {})
+      await releaseChrome(browser, Boolean(launch))
+    }
   }
 }
