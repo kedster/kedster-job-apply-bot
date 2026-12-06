@@ -7,6 +7,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "chrome": "powershell -NoProfile -ExecutionPolicy Bypass -File ./launch-chrome.ps1",
     "apply": "node --env-file-if-exists=.env apply.mjs",
     "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
