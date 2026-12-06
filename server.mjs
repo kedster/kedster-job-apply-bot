@@ -327,7 +327,7 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
       if (verb === 'context' && method === 'GET') {
         const task = store.get(id)
         const pages = pageHistory(discoveryPages(task), await runner.pageInventories.get(id))
-        const context = taskContext(task, runner.state(), summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.forTask(task) })
+        const context = taskContext(task, runner.state(), summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.priorityContext(task) })
         return send(response, 200, { ...context, pages })
       }
       if (verb === 'advise' && method === 'POST') {
@@ -337,12 +337,12 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
         const captured = await runner.pageInventories.get(id)
         const discovered = discoveryPages(task)
         const pages = pageHistory(discovered, captured)
-        const result = await adviseTask(task, runner.state(), masterPlanner, summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.forTask(task) })
+        const result = await adviseTask(task, runner.state(), masterPlanner, summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.priorityContext(task) })
         const current = store.get(id)
         const latestCaptured = await runner.pageInventories.get(id)
         const latestDiscovered = discoveryPages(current)
         const latestPages = pageHistory(latestDiscovered, latestCaptured)
-        const context = taskContext(current, runner.state(), summarizePage(latestPages), feedback.pendingCategories(current), { pages: latestPages, notes: feedback.forTask(current) })
+        const context = taskContext(current, runner.state(), summarizePage(latestPages), feedback.pendingCategories(current), { pages: latestPages, notes: feedback.priorityContext(current) })
         if (latestCaptured !== captured || latestDiscovered !== discovered || feedback.revision !== feedbackRevision || JSON.stringify(current) !== snapshot || JSON.stringify(context) !== JSON.stringify(result.context)) {
           throw Object.assign(new Error('Task changed while the master was planning; request a new recommendation.'), { status: 409 })
         }

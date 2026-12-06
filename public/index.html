@@ -300,7 +300,7 @@ function renderPanel() {
     save.onclick = act(async () => {
       const notes = await api(`/api/tasks/${id}/feedback`, 'POST', { operation: 'add', category: category.value, text: note.value, reuse: reuse.checked })
       feedbackResults.set(id, notes)
-      feedbackMessage = 'Feedback saved locally. Review and resolve it before filling.'
+      feedbackMessage = 'Feedback saved locally as highest priority for the master and future fills.'
       if (selected === id && view === 'feedback') renderPanel()
     })
     panel.append(

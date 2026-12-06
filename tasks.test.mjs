@@ -239,20 +239,22 @@ test('AI planner sends the supplied hints and page inventory to OpenAI', async (
   const models = []
   const fields = [{ index: 0, type: 'text', hints: ['firstName'] }]
   const page = { entries: [{ kind: 'text', text: 'Application instructions' }] }
+  const priorityFeedback = [{ priority: 'highest', category: 'missing_field', text: 'Check the name', resolved: true }]
   globalThis.fetch = async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses')
     const body = JSON.parse(options.body)
     models.push(body.model)
-    assert.deepEqual(JSON.parse(body.input), { fields, page })
+    assert.deepEqual(JSON.parse(body.input), { priorityFeedback, fields, page })
+    assert.equal(Object.keys(JSON.parse(body.input))[0], 'priorityFeedback')
     assert.equal(body.store, false)
     return { ok: true, json: async () => ({
       status: 'completed',
       output: [{ content: [{ type: 'output_text', text: '{"fields":[{"index":0,"key":"firstName"}]}' }] }]
     }) }
   }
-  assert.deepEqual(await planFields(fields, JSON.stringify(page)), [{ index: 0, key: 'firstName' }])
+  assert.deepEqual(await planFields(fields, JSON.stringify({ ...page, priorityFeedback })), [{ index: 0, key: 'firstName' }])
   delete process.env.OPENAI_CHECK_MODEL
-  await planFields(fields, JSON.stringify(page))
+  await planFields(fields, JSON.stringify({ ...page, priorityFeedback }))
   assert.deepEqual(models, ['check-model', 'fallback-model'])
 })
 
@@ -427,6 +429,8 @@ test('master planner sends only whitelisted context', async (t) => {
     assert.equal(body.model, 'master-model')
     assert.equal(body.store, false)
     assert.ok(!body.input.includes('secret'))
+    assert.equal(Object.keys(JSON.parse(body.input))[0], 'notes')
+    assert.deepEqual(JSON.parse(body.input).notes, [{ priority: 'highest', category: 'missing_field', text: 'Recheck Location', resolved: true }])
     assert.deepEqual(JSON.parse(body.input).pageCopies, [{ text: 'Rendered posting copy', truncated: false }])
     return { ok: true, json: async () => ({
       status: 'completed',
@@ -444,6 +448,7 @@ test('master planner sends only whitelisted context', async (t) => {
     secret: 'secret'
   }
   context.feedback = ['missing_field']
+  context.notes = [{ category: 'missing_field', text: 'Recheck Location', resolved: true }]
   context.pageCopies = [{ text: 'Rendered posting copy', truncated: false }]
   assert.equal((await planTask(context)).recommendation, 'inspect')
   await assert.rejects(planTask({ ...context, platform: 'secret' }), /Invalid task context/)
@@ -532,6 +537,7 @@ test('master reads feedback details and unresolved notes block filling', async (
   assert.deepEqual(context.feedback, ['missing_field'])
   assert.ok(!context.allowed.includes('start'))
   assert.equal(context.notes[0].text, 'Look for the missing Location field')
+  assert.equal(context.notes[0].priority, 'highest')
   assert.equal((await call(`/api/tasks/${task.id}/advise`, 'POST')).body.question, 'What should go in Location?')
   const reloaded = new FeedbackStore(join(dir, 'feedback.json'))
   await reloaded.load()
@@ -546,6 +552,9 @@ test('master reads feedback details and unresolved notes block filling', async (
   await app.runner.looping
   assert.equal(task.status, 'done', task.error)
   assert.deepEqual((await call(`/api/tasks/${other.id}/context`)).body.feedback, [])
+  assert.deepEqual((await call(`/api/tasks/${other.id}/context`)).body.notes, [
+    { priority: 'highest', category: 'missing_field', text: 'Look for the missing Location field', resolved: true }
+  ])
   assert.equal((await call(path, 'POST', { operation: 'delete', id: saved.body[0].id })).body.length, 0)
   const browser = await launch()
   t.after(() => browser.close())
@@ -761,6 +770,8 @@ test('a prepared task can rerun with a missed location', async (t) => {
   assert.equal(submissions, 0)
   task.submitAttempted = true
   await assert.rejects(app.store.enqueue(task.id), /Submission may already have occurred/)
+  await app.runner.looping
+  await app.store.writeTail
 })
 
 test('failure reports contain only an allowed stage', async () => {
@@ -791,10 +802,13 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   t.after(() => board.close())
   let task
   const app = await createApp({
-    profilePath, launch, aiAssist: true,
+    dataFile: join(dir, 'tasks.json'), profilePath, launch, aiAssist: true,
     planner: async (_fields, context) => {
       const inventories = await app.runner.pageInventories.get(task.id)
-      assert.deepEqual(JSON.parse(context), { currentPage: inventories.at(-1), earlierPages: inventories.slice(0, -1), pageCopies: task.pageCopies })
+      assert.deepEqual(JSON.parse(context), {
+        priorityFeedback: [{ priority: 'highest', category: 'missing_field', text: 'Always recheck work history', resolved: true }],
+        currentPage: inventories.at(-1), earlierPages: inventories.slice(0, -1), pageCopies: task.pageCopies
+      })
       assert.match(task.pageCopies.at(-1).text, /Work history/)
       assert.ok(inventories[0].entries.some((entry) => entry.label === 'Apply now'))
       assert.ok(inventories.at(-1).entries.some((entry) => entry.label === 'Work history'))
@@ -804,10 +818,13 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   })
   t.after(() => app.close())
   task = await app.store.create({ url: `http://127.0.0.1:${board.address().port}/job`, autoQueue: true })
+  const flag = await app.runner.feedback.add(task, { category: 'missing_field', text: 'Always recheck work history', reuse: false })
+  await app.runner.feedback.update(task, flag.id, 'resolve')
   await app.runner.start()
   assert.equal(task.status, 'done')
   assert.equal(await app.runner.page.$eval('[name=first_name]', (input) => input.value), 'Jordan')
   assert.ok(task.pending.some((item) => item.includes('Work history')))
+  assert.match(task.pending[0], /Recheck 1 flagged issue/)
   assert.equal(new URL(app.runner.page.url()).pathname, '/apply')
   assert.ok(app.runner.logs.some((entry) => /Opening the application link/.test(entry.message)))
   assert.ok(app.runner.logs.some((entry) => /dismissing/.test(entry.message)))

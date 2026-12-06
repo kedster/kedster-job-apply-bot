@@ -60,6 +60,9 @@ export class Runner extends EventEmitter {
     this.waitForField = async () => {
       await spaceFields()
       this.#interruptOnPointer()
+      if (this.current && this.feedback?.pendingCategories(this.current).length) {
+        throw new Handoff('feedback', 'New feedback is waiting. Review the flag, mark it resolved, then choose Continue.')
+      }
       await this.#checkGate()
       return this.pointerInterrupt.signal
     }
@@ -644,7 +647,8 @@ export class Runner extends EventEmitter {
     await this.store.touch(task)
     this.log(`Saved page copy ${pageCopies.length} on this task before filling.`)
     const pages = await this.pageInventories.get(id)
-    return { currentPage: snapshot, earlierPages: pages.filter((page) => page !== snapshot), pageCopies }
+    const priorityFeedback = this.feedback?.priorityContext(task) ?? []
+    return { priorityFeedback, currentPage: snapshot, earlierPages: pages.filter((page) => page !== snapshot), pageCopies }
   }
 
   #interruptOnPointer() {
@@ -677,6 +681,8 @@ export class Runner extends EventEmitter {
     this.#assertOrigin(task)
     const validation = await this.validatePage(task.id)
     const unresolved = [...validation.invalid, ...validation.unknownRequired]
+    const flagged = this.feedback?.priorityContext(task).length ?? 0
+    if (flagged) task.pending.unshift(`Recheck ${flagged} flagged issue(s) in Feedback notes, including resolved flags.`)
     if (validation.truncated) task.pending.push('Page validation was truncated; review the form manually.')
     for (const field of unresolved) {
       const message = `Review field ${field.number}: ${field.label || field.type || 'unlabelled field'}`

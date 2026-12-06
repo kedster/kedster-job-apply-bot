@@ -43,6 +43,13 @@ export class FeedbackStore {
     return [...new Set(this.forTask(task).filter((note) => !note.resolved).map((note) => note.category))]
   }
 
+  priorityContext(task) {
+    return this.forTask(task).reverse()
+      .sort((first, second) => Number(first.resolved) - Number(second.resolved) ||
+        Number(second.taskId === task.id) - Number(first.taskId === task.id))
+      .map(({ category, text, resolved }) => ({ priority: 'highest', category, text, resolved }))
+  }
+
   async add(task, { category, text, reuse }) {
     if (!FEEDBACK_CATEGORIES.includes(category) || typeof text !== 'string' ||
         !text.trim() || text.length > 2000 || typeof reuse !== 'boolean') {
