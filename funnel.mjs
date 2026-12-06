@@ -633,9 +633,12 @@ export class Funnel extends EventEmitter {
   async resolve(id, outcome) {
     const job = this.get(id)
     if (job.stage !== 'Needs Review' || !job.taskId) throw fail(409, 'Only a job with an unresolved submission can be resolved.')
-    if (outcome === 'submitted') return this.#set(job, 'Submitted', 'Confirmed manually.')
-    if (outcome !== 'not_submitted') throw fail(400, 'outcome must be "submitted" or "not_submitted".')
     const task = this.tasks.list().find((candidate) => candidate.id === job.taskId)
+    if (outcome === 'submitted') {
+      if (task) await this.tasks.setStatus(task, 'done', { confirmed: true, submitAttempted: true, attention: null, error: null })
+      return this.#set(job, 'Submitted', 'Confirmed manually.', { attempted: true })
+    }
+    if (outcome !== 'not_submitted') throw fail(400, 'outcome must be "submitted" or "not_submitted".')
     if (task) { task.submitAttempted = false; await this.tasks.touch(task) }
     await this.#set(job, 'Failed', 'Marked as not submitted; safe to retry.', { attempted: false })
     return job

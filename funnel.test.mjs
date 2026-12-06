@@ -276,6 +276,12 @@ test('a submit that may have gone through is flagged, never resubmitted, and Sub
   await funnel.resolve(b.id, 'not_submitted')
   assert.equal(b.stage, 'Failed')
   assert.equal(tb.submitAttempted, false)
+  await tasks.setStatus(tc, 'done', { prepared: true, confirmed: false })
+  await funnel.resolve(c.id, 'submitted')
+  assert.equal(c.stage, 'Submitted')
+  assert.equal(c.reason, 'Confirmed manually.')
+  assert.equal(tc.confirmed, true)
+  await assert.rejects(tasks.enqueue(tc.id), /Submission may already have occurred/)
 })
 
 test('browser review keeps one tab per job and respects a site rate limit', async (t) => {

@@ -9,9 +9,10 @@
 ## Site-specific checks
 
 - [x] Started the dedicated Chrome, attached at port 9222, disconnected, and verified that the launcher finds the still-running browser.
-- [x] Passed all 44 automated tests, including the rolling limit, mouse handoff, late email alert, and manual submission confirmation.
+- [x] Passed all 46 automated tests after adding CDP traces and drift mapping, including the rolling limit, mouse handoff, late email alert, and manual submission confirmation.
 - [ ] Verify on the real employer flow when the operator is ready to sign in, handle verification, and submit. Local fixture tests use a fake employer and a real Chrome CDP connection.
 - [ ] For an employer confirmation the workstation cannot recognize, verify it in Chrome and mark the funnel job submitted manually.
+  - Regression coverage verifies that manual confirmation updates the linked task and prevents it from being queued again.
 
 ## Changes — 2026-12-05
 
