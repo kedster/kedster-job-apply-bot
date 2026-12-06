@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { defaultCheckLink, defaultDiscover } from './discovery.mjs'
 import { copyPageText } from './page-inventory.mjs'
+import { sameApplication } from './application-entry.mjs'
 import { assertHttpUrl } from './tasks.mjs'
 
 export const STAGES = ['Imported', 'In Review', 'Needs Information', 'Ready', 'Queued', 'In Progress', 'Submitted', 'Failed', 'Needs Review']
@@ -501,7 +502,8 @@ export class Funnel extends EventEmitter {
       if (!current()) return job
       delete job.reviewPages
       job.discovery = found
-      const linked = job.taskId && this.tasks.list().find((task) => task.id === job.taskId && task.url === job.url)
+      const linked = job.taskId && this.tasks.list().find((task) => task.id === job.taskId &&
+        (task.url === job.url || sameApplication(task.url, found.applicationUrl)))
       if (linked && found.pages?.length) await this.tasks.update(linked.id, {}, found.pages.map(copyPageText))
       for (const name of ['company', 'title', 'location']) if (!job[name] && found[name] !== 'unknown') job[name] = found[name]
       await this.#evaluate(job)
@@ -588,9 +590,14 @@ export class Funnel extends EventEmitter {
     }
     const submit = { type: 'submit', ...(job.successSelector ? { successSelector: job.successSelector } : {}) }
     const applicationUrl = job.discovery.applicationUrl
-    const open = applicationUrl && new URL(applicationUrl).origin === new URL(job.url).origin
+    const open = applicationUrl && URL.canParse(applicationUrl) && new URL(applicationUrl).origin === new URL(this.#taskUrl(job)).origin
       ? { type: 'open', url: applicationUrl } : { type: 'open' }
     return [open, { type: 'fill', fields, ...(Object.keys(values).length ? { values } : {}) }, { type: 'screenshot' }, submit]
+  }
+
+  #taskUrl(job) {
+    const applicationUrl = job.discovery?.applicationUrl
+    return sameApplication(job.discovery?.applicationEntryUrl, applicationUrl) ? applicationUrl : job.url
   }
 
   /** Queue jobs through the shared TaskStore/Runner. All-or-nothing validation. */
@@ -615,12 +622,12 @@ export class Funnel extends EventEmitter {
     }
     const title = (job) => [job.company, job.title].filter(Boolean).join(' / ') || undefined
     const created = await this.tasks.createBatch(await Promise.all(fresh.map(async (job) => ({
-      url: job.url, title: title(job), actions: await this.#actions(job, profiles.get(job.id)), autoQueue: true
+      url: this.#taskUrl(job), title: title(job), actions: await this.#actions(job, profiles.get(job.id)), autoQueue: true
     }))), fresh.map((job) => job.discovery.pages?.map(copyPageText)))
     created.forEach((task, index) => { fresh[index].taskId = task.id })
     for (const [job, task] of reused) {
       Object.assign(task, { submitAttempted: false, confirmed: false })
-      await this.tasks.update(task.id, { url: job.url, actions: await this.#actions(job, profiles.get(job.id)) }, job.discovery.pages?.map(copyPageText))
+      await this.tasks.update(task.id, { url: this.#taskUrl(job), actions: await this.#actions(job, profiles.get(job.id)) }, job.discovery.pages?.map(copyPageText))
       await this.tasks.enqueue(task.id)
     }
     for (const job of jobs) {

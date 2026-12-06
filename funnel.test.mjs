@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
-import { classifyResponse, extractPosting, fromGreenhouse } from './discovery.mjs'
+import { classifyResponse, defaultDiscover, extractPosting, fromGreenhouse } from './discovery.mjs'
+import { chooseApplicationEntry, identifyApplication, sameApplication } from './application-entry.mjs'
 import { Funnel, MAX_RUN, missingInfo, parseCsv, parseJobsCsv, urlKey } from './funnel.mjs'
 import { searchGreenhouse } from './search.mjs'
 import { createApp } from './server.mjs'
@@ -14,6 +15,61 @@ import { TaskStore } from './tasks.mjs'
 
 // CI containers often lack the user namespaces Chrome's sandbox needs.
 const launch = () => puppeteer.launch({ headless: true, args: process.env.CI_NO_SANDBOX ? ['--no-sandbox'] : [] })
+
+test('recognizes six ATS routes and requires an unambiguous application target', () => {
+  const uuid = '12345678-1234-1234-1234-123456789abc'
+  const samples = [
+    ['greenhouse', 'https://job-boards.greenhouse.io/acme/jobs/1234'],
+    ['lever', `https://jobs.lever.co/acme/${uuid}/apply`],
+    ['ashby', `https://jobs.ashbyhq.com/acme/${uuid}/application`],
+    ['workday', 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/US/Engineer_R1234/apply'],
+    ['smartrecruiters', 'https://jobs.smartrecruiters.com/Acme/123456789-Engineer'],
+    ['workable', 'https://apply.workable.com/acme/j/ABCD1234/']
+  ]
+  const employer = 'https://careers.example/jobs/example'
+  for (const [provider, href] of samples) {
+    assert.equal(identifyApplication(href).provider, provider)
+    assert.equal(chooseApplicationEntry([{ text: 'Apply now', href }], employer, { external: true }), href)
+  }
+  assert.ok(sameApplication('https://boards.greenhouse.io/embed/job_app?for=acme&token=1234', samples[0][1]))
+  assert.equal(chooseApplicationEntry(samples.map(([, href]) => ({ href, text: 'Apply' })), employer, { external: true }), null)
+  assert.equal(chooseApplicationEntry([{ href: 'https://jobs.lever.co.example/apply', text: 'Apply' }], employer, { external: true }), null)
+  assert.equal(chooseApplicationEntry([{ href: samples[0][1], text: 'Apply' }], employer), null)
+})
+
+test('Chrome follows the employer Apply link and the funnel queues the captured ATS origin', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-ats-route-'))
+  const browser = await launch()
+  t.after(async () => { await browser.close(); await rm(dir, { recursive: true, force: true }) })
+  const page = await browser.newPage()
+  const posting = 'https://careers.example/jobs/engineer'
+  const application = 'https://job-boards.greenhouse.io/acme/jobs/1234'
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({ values: { email: 'fixture@example.test' } }))
+  await page.setRequestInterception(true)
+  page.on('request', (request) => {
+    const url = request.url()
+    const html = url === posting ? `<title>Engineer</title><a href="${application}">Apply now</a>` :
+      url === application ? '<form><label>Email<input id="email" type="email" required></label></form>' : ''
+    request.respond({ status: 200, contentType: 'text/html', body: html }).catch(() => {})
+  })
+  const tasks = new TaskStore()
+  const funnel = new Funnel({ tasks, profilePath, browserReview: (_id, url) => defaultDiscover(url, { page, browserReview: true }) })
+  const job = await funnel.create({ url: posting }, { review: false })
+  await funnel.review(job.id)
+  assert.equal(job.stage, 'Ready', job.reason)
+  assert.equal(job.discovery.provider, 'greenhouse')
+  assert.equal(job.discovery.pages.length, 2)
+  await funnel.run([job.id])
+  const task = tasks.get(job.taskId)
+  assert.equal(job.url, posting)
+  assert.equal(task.url, application)
+  assert.equal(task.actions.find((action) => action.type === 'fill').fields[0].profileKey, 'email')
+  await tasks.setStatus(task, 'done', { prepared: true })
+  const capturedCount = task.pageCopies.length
+  await funnel.review(job.id)
+  assert.ok(task.pageCopies.length > capturedCount)
+})
 
 const until = async (check, timeout = 20_000) => {
   const end = Date.now() + timeout

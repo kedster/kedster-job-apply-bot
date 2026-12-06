@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
 import { inspectPage } from './page-inventory.mjs'
 import { controlPath, typeText } from './browser-fields.mjs'
+import { applicationEntry } from './application-entry.mjs'
 
 const aliases = {
   firstName: /^(first name|given name|given-name|first_name|firstname)$/,
@@ -78,21 +79,7 @@ export async function planFields(fields, pageContext = null) {
 }
 
 export async function applicationLink(page, origin) {
-  const links = await page.$$('pierce/a[href]')
-  try {
-    const targets = []
-    for (const link of links) {
-      if (!await link.isVisible()) continue
-      const { text, href } = await link.evaluate((node) => ({ text: node.textContent, href: node.href }))
-      if (!/^(apply|apply now|start application)$/i.test(text.trim())) continue
-      const target = new URL(href)
-      if (target.origin === origin && !target.username && !target.password &&
-          target.href.split('#')[0] !== page.url().split('#')[0]) targets.push(target.href)
-    }
-    return targets.length === 1 ? targets[0] : null
-  } finally {
-    await Promise.all(links.map((link) => link.dispose()))
-  }
+  return new URL(page.url()).origin === origin ? applicationEntry(page) : null
 }
 
 export async function assistFill(page, profile, profilePath, planner = planFields, onNavigate = () => {}, allowNavigation = true, capture = async () => ({ currentPage: await inspectPage(page), earlierPages: [] }), onField = () => {}, waitForField = async () => {}, resolveMappings) {

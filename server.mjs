@@ -113,14 +113,18 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
   const recorder = traceRoot ? new Recorder(traceRoot, (error) => runner.log(`Trace write failed (${error.code ?? 'unknown error'}).`, 'error')) : null
   const runner = new Runner(store, { profilePath, draft, launch, takeTab, aiAssist, planner, reportFailure, training, inventories, feedback, recorder, pacer, fieldDelay, emailWait })
   const reviewCooldowns = new Map()
+  const rateLimitNotice = (url) => {
+    const until = reviewCooldowns.get(new URL(url).origin)
+    return until > Date.now()
+      ? { status: 'unverified', detail: `Chrome received HTTP 429 from this site. Review can be retried after ${new Date(until).toLocaleTimeString()}.` }
+      : null
+  }
   let reviewTail = Promise.resolve()
   const browserReview = (id, url) => {
     const inspection = reviewTail.then(async () => {
       const origin = new URL(url).origin
-      const until = reviewCooldowns.get(origin)
-      if (until > Date.now()) return {
-        browserLink: { status: 'unverified', detail: `Chrome received HTTP 429 from this site. Review can be retried after ${new Date(until).toLocaleTimeString()}.` }
-      }
+      const blocked = rateLimitNotice(url)
+      if (blocked) return { browserLink: blocked }
       const browser = await runner.getBrowser()
       let page = reviewTabs.get(id)
       if (!page || page.isClosed()) {
@@ -131,11 +135,13 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
         })
       }
       runner.log('Opening a posting in its Chrome review tab.', 'info', null)
-      const found = await defaultDiscover(url, { page, browserReview: true })
+      const found = await defaultDiscover(url, { page, browserReview: true, beforeNavigate: rateLimitNotice })
       if (found.browserLink.rateLimited) {
         const retry = found.browserLink.retryAfter
         const next = /^\d+$/.test(retry ?? '') ? Date.now() + Number(retry) * 1000 : Date.parse(retry)
-        reviewCooldowns.set(origin, Math.max(Date.now() + 60_000, Number.isFinite(next) ? next : Date.now() + 300_000))
+        const until = Math.max(Date.now() + 60_000, Number.isFinite(next) ? next : Date.now() + 300_000)
+        reviewCooldowns.set(origin, until)
+        reviewCooldowns.set(found.browserLink.limitedOrigin, until)
       }
       runner.log(`Chrome review recorded ${found.browserLink.status} and ${found.pages.length} page capture(s).`, 'info', null)
       return found

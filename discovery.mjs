@@ -1,6 +1,6 @@
 import { parseGreenhouse } from './greenhouse.mjs'
 import { connectChrome, releaseChrome } from './chrome.mjs'
-import { applicationLink } from './assist.mjs'
+import { applicationEntry, identifyApplication, sameApplication } from './application-entry.mjs'
 import { inspectPage } from './page-inventory.mjs'
 import { browserGate, GATE_MESSAGES } from './browser-gates.mjs'
 
@@ -274,18 +274,26 @@ export function extractPosting(html, url, questions = formQuestions(html)) {
   }, url)
 }
 
-export async function defaultDiscover(url, { launch, page, browserReview = false } = {}) {
+export async function defaultDiscover(url, { launch, page, browserReview = false, beforeNavigate } = {}) {
   const browser = page ? null : await (launch ?? connectChrome)()
   try {
     page ??= await browser.newPage()
     const pages = []
-    const origin = new URL(url).origin
+    let entryUrl = url
     let browserLink
     const capture = async (target) => {
+      const blocked = beforeNavigate?.(target)
+      if (blocked) {
+        browserLink = blocked
+        return null
+      }
       const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
       if (!response || response.ok()) await page.waitForNetworkIdle({ idleTime: 500, timeout: 3000 }).catch(() => {})
       const inventory = await inspectPage(page)
       pages.push({ capturedAt: new Date().toISOString(), ...inventory })
+      const changedJob = identifyApplication(target) && identifyApplication(page.url()) && !sameApplication(target, page.url())
+      const unexpectedDestination = changedJob ||
+        (new URL(page.url()).origin !== new URL(target).origin && !sameApplication(target, page.url()))
       if (browserReview) {
         const status = response?.status() ?? 200
         const gate = await browserGate(page)
@@ -294,15 +302,18 @@ export async function defaultDiscover(url, { launch, page, browserReview = false
           : classifyResponse({ status, finalUrl: page.url(), html: await page.content() })
         if (status === 403 && !gate) browserLink.detail = 'Chrome received HTTP 403. Open the review tab to inspect the access message.'
         if (status === 429) {
-          browserLink = { ...classifyResponse({ status }), rateLimited: true, retryAfter: response.headers()['retry-after'] }
+          browserLink = { ...classifyResponse({ status }), rateLimited: true, retryAfter: response.headers()['retry-after'],
+            limitedOrigin: new URL(page.url()).origin }
         }
-        if (browserLink.status === 'valid' && new URL(page.url()).origin !== origin) {
-          browserLink = { status: 'unverified', detail: 'Chrome was redirected to another site. Review the tab and use the direct application URL.' }
+        if (browserLink.status === 'valid' && unexpectedDestination) {
+          browserLink = { status: 'unverified', detail: 'Chrome reached an unexpected application. Review the tab and verify the direct URL.' }
         }
         return inventory
       }
       if (response && !response.ok()) throw new Error(`The page returned HTTP ${response.status()}.`)
-      if (new URL(page.url()).origin !== origin) throw new Error('The application redirected to another site. Add the direct application URL.')
+      if (unexpectedDestination) {
+        throw new Error('The application redirected to another site. Add the direct application URL.')
+      }
       return inventory
     }
     let inventory = await capture(url)
@@ -310,9 +321,14 @@ export async function defaultDiscover(url, { launch, page, browserReview = false
     const posting = extractPosting(await page.content(), url, [])
     const fields = (snapshot) => snapshot.entries.filter((entry) =>
       (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.siteControl && !entry.disabled && !entry.readOnly)
-    if (!fields(inventory).length) {
-      const target = await applicationLink(page, origin)
-      if (target) inventory = await capture(target)
+    const visited = new Set([page.url().split('#')[0]])
+    while (!fields(inventory).length && visited.size < 3) {
+      const target = await applicationEntry(page, { external: true })
+      if (!target || visited.has(target)) break
+      if (new URL(target).origin !== new URL(page.url()).origin) entryUrl = target
+      visited.add(target)
+      inventory = await capture(target)
+      if (browserLink && browserLink.status !== 'valid') break
     }
     if (browserLink && browserLink.status !== 'valid') return { browserLink, pages }
     const questions = fields(inventory).map((field) => ({
@@ -329,6 +345,8 @@ export async function defaultDiscover(url, { launch, page, browserReview = false
       unknown: posting.unknown.filter((key) => key !== 'applicationQuestions' || !questions.length),
       questions: buildQuestions(questions),
       applicationUrl: page.url(),
+      applicationEntryUrl: entryUrl,
+      provider: identifyApplication(page.url())?.provider ?? null,
       ...(browserLink ? { browserLink } : {}),
       pages
     }

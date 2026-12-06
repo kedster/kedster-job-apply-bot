@@ -611,6 +611,7 @@ function jobDetails(job) {
   wrap.append(grid, buttons)
   if (d) {
     wrap.append(el('div', { className: 'meta', textContent: `Remote policy: ${d.remotePolicy || 'unknown'} | Source: ${d.sourceUrl || job.url} | Checked: ${d.checkedAt ? new Date(d.checkedAt).toLocaleString() : 'unknown'}` }),
+      ...(d.provider && d.applicationUrl ? [el('a', { textContent: `Open ${d.provider} application`, href: d.applicationUrl, target: '_blank', rel: 'noopener noreferrer' })] : []),
       listBlock('Responsibilities', d.responsibilities), listBlock('Qualifications', d.qualifications),
       listBlock('Application questions', (d.questions || []).map((q) => `${q.label}${q.required ? ' (required)' : ''}`)))
   } else wrap.append(el('div', { className: 'meta', textContent: job.reviewPages?.length
