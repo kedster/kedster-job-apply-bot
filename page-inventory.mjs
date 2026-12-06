@@ -1,6 +1,14 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
+export function copyPageText({ capturedAt, entries, truncated }) {
+  const text = entries.flatMap((entry) => {
+    if (entry.kind === 'text') return [entry.text]
+    return [entry.label, ...(entry.options ?? [])].filter(Boolean)
+  }).join('\n')
+  return { capturedAt, text, truncated }
+}
+
 export class PageInventoryStore {
   constructor(directory) {
     this.directory = directory
@@ -28,10 +36,7 @@ export class PageInventoryStore {
     const previous = this.writes.get(id) ?? Promise.resolve()
     const write = previous.then(async () => {
       const inventories = [...await this.get(id)]
-      const dropped = inventories.at(-1)?.earlierCapturesDiscarded ?? 0
-      const removed = inventories.length >= 20
-      if (removed) inventories.splice(1, 1)
-      const inventory = { capturedAt: new Date().toISOString(), earlierCapturesDiscarded: dropped + Number(removed), ...snapshot }
+      const inventory = { capturedAt: new Date().toISOString(), ...snapshot }
       inventories.push(inventory)
       if (this.directory) {
         await mkdir(this.directory, { recursive: true })
@@ -54,7 +59,7 @@ export async function inspectPage(page) {
     const maxText = 100000
     let textSize = 0
     let truncated = false
-    const forms = [...document.forms]
+    const forms = new Map()
     const visible = (element) => {
       const style = getComputedStyle(element)
       return style.display !== 'none' && style.visibility !== 'hidden' && element.getClientRects().length > 0
@@ -63,10 +68,12 @@ export async function inspectPage(page) {
       const parts = []
       for (let node = element; node && node.nodeType === Node.ELEMENT_NODE; node = node.parentElement) {
         const tag = node.localName
-        const siblings = node.parentElement ? [...node.parentElement.children].filter((child) => child.localName === tag) : [node]
+        const siblings = [...node.parentNode.children].filter((child) => child.localName === tag)
         parts.unshift(`${CSS.escape(tag)}:nth-of-type(${siblings.indexOf(node) + 1})`)
       }
-      return parts.join(' > ')
+      const path = parts.join(' > ')
+      const root = element.getRootNode()
+      return root.host ? `${selector(root.host)} >>>> ${path}` : path
     }
     const append = (entry) => {
       if (entries.length >= maxEntries) { truncated = true; return false }
@@ -83,7 +90,7 @@ export async function inspectPage(page) {
         return copy.textContent.trim()
       }).filter(Boolean) : []
       const labelledBy = (element.getAttribute('aria-labelledby') ?? '').split(/\s+/)
-        .map((id) => document.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ')
+        .map((id) => element.getRootNode().getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ')
       const text = ['input', 'textarea', 'select'].includes(element.localName) ||
         element.matches('[contenteditable="true"], [role="textbox"], [role="combobox"]') ? '' : element.innerText?.trim()
       return element.getAttribute('aria-label') || labelledBy || labels.join(' ') || text ||
@@ -91,13 +98,21 @@ export async function inspectPage(page) {
     }
     const formNumber = (element, custom) => {
       const form = element.form ?? (custom ? element.closest('form') : null)
-      return form ? forms.indexOf(form) + 1 : null
+      if (!form) return null
+      if (!forms.has(form)) forms.set(form, forms.size + 1)
+      return forms.get(form)
     }
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
-    let node
-    while ((node = walker.nextNode())) {
+    function* walk(root) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
+      let node
+      while ((node = walker.nextNode())) {
+        yield node
+        if (node.shadowRoot) yield* walk(node.shadowRoot)
+      }
+    }
+    for (const node of walk(document.body)) {
       if (node.nodeType === Node.TEXT_NODE) {
-        const parent = node.parentElement
+        const parent = node.parentElement ?? node.getRootNode().host
         if (!parent || parent.closest('button, select, textarea, script, style, noscript, [contenteditable="true"]') || !visible(parent)) continue
         const text = node.textContent.replace(/\s+/g, ' ').trim()
         if (text && !append({ kind: 'text', text })) break
@@ -127,12 +142,14 @@ export async function inspectPage(page) {
         rect: (() => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()
       }
       if (isField) {
+        entry.id = node.id || null
+        entry.name = node.getAttribute('name')
         entry.required = Boolean(node.required || node.getAttribute('aria-required') === 'true')
         entry.missing = node.required ? Boolean(node.validity?.valueMissing) : null
         entry.invalid = Boolean((node.validity && !node.validity.valid) ||
           ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid')))
         const radioGroup = type === 'radio' && node.name
-          ? [...(node.form?.elements ?? document.querySelectorAll('input[type="radio"]'))]
+          ? [...(node.form?.elements ?? node.getRootNode().querySelectorAll('input[type="radio"]'))]
             .filter((other) => other.type === 'radio' && other.name === node.name && other.form === node.form)
           : [node]
         entry.filled = customField ? null : type === 'radio' ? radioGroup.some((radio) => radio.checked)
@@ -153,7 +170,8 @@ export async function inspectPage(page) {
         .filter((number) => entries[number - 1].missing === true)
     }
     const alerts = []
-    for (const node of document.querySelectorAll('[role="alert"], [aria-live="assertive"]')) {
+    for (const node of walk(document.body)) {
+      if (node.nodeType !== Node.ELEMENT_NODE || !node.matches('[role="alert"], [aria-live="assertive"]')) continue
       if (!visible(node)) continue
       const copy = node.cloneNode(true)
       copy.querySelectorAll('input, textarea, select').forEach((control) => control.remove())
@@ -171,7 +189,7 @@ export async function inspectPage(page) {
         clicks: entries.filter((entry) => entry.kind === 'click').length
       },
       truncated,
-      limitations: 'Visible light-DOM elements on the current page only; frames, shadow roots, future steps, and non-semantic controls are not mapped. Form requirements do not prove which action is safe.'
+      limitations: 'Visible elements in the document and open shadow roots only; frames, closed shadow roots, future steps, and non-semantic controls are not mapped. Form requirements do not prove which action is safe.'
     }
   })
 }

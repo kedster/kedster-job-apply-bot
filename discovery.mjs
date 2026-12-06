@@ -1,4 +1,7 @@
 import { parseGreenhouse } from './greenhouse.mjs'
+import { connectChrome, releaseChrome } from './chrome.mjs'
+import { applicationLink } from './assist.mjs'
+import { inspectPage } from './page-inventory.mjs'
 
 const USER_AGENT = 'Mozilla/5.0 (compatible; job-apply-bot/1.0; posting check)'
 const MAX_HTML = 500_000
@@ -91,23 +94,35 @@ export function standardProfileKey({ name = '', label = '', type = 'text' }) {
   if (/last[ _-]?name|family[ _-]?name|surname/.test(hint)) return 'lastName'
   if (/e-?mail/.test(hint)) return 'email'
   if (/phone|mobile|telephone/.test(hint)) return 'phone'
+  const contact = {
+    city: /^(?:applicant )?city$/,
+    state: /^(?:state|province|state\/province|state or province)$/,
+    postalCode: /^(?:zip|zip code|postal code|zipcode|postalcode)$/,
+    country: /^(?:applicant )?country$/,
+    location: /^(?:current |home )?location$/,
+    linkedin: /^(?:linkedin|linkedin profile|linkedin url|linkedin profile url)$/,
+    website: /^(?:personal website|website|portfolio|portfolio url|website url)$/
+  }
+  for (const [key, pattern] of Object.entries(contact)) {
+    if ([label, name].some((value) => pattern.test(value.toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim()))) return key
+  }
   return null
 }
 
 const SAFE_ID = /^[\w:.-]+$/
 function buildQuestions(raw) {
   const used = new Set()
-  return raw.map(({ name, label, required, type }) => {
+  return raw.map(({ name, label, required, type, selector }) => {
     let key = slug(label || name)
     for (let n = 2; used.has(key); n++) key = `${slug(label || name)}-${n}`
     used.add(key)
-    const fillable = name && SAFE_ID.test(name) && ['text', 'textarea', 'file'].includes(type)
+    const fillable = ['text', 'textarea', 'file'].includes(type)
     return {
       key,
       label: String(label || name).slice(0, 300),
       required: Boolean(required),
       type,
-      selector: fillable ? `[id="${name}"]` : null,
+      selector: fillable ? selector ?? (name && SAFE_ID.test(name) ? `[id="${name}"]` : null) : null,
       profileKey: standardProfileKey({ name, label, type })
     }
   })
@@ -242,7 +257,7 @@ function formQuestions(html) {
 }
 
 /** Extract the posting details and visible application questions from page HTML. */
-export function extractPosting(html, url) {
+export function extractPosting(html, url, questions = formQuestions(html)) {
   const ld = jobPostingLd(html)
   const meta = (property) => html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${property}["'][^>]*content=["']([^"']*)["']`, 'i'))?.[1]
   const pageTitle = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]
@@ -254,18 +269,51 @@ export function extractPosting(html, url) {
     location: ld ? ldLocation(ld) : '',
     remotePolicy: remotePolicy(`${ld ? ldLocation(ld) : ''} ${description}`, ld?.jobLocationType === 'TELECOMMUTE'),
     ...extractSections(description.includes('\n') ? description : bodyText),
-    questions: formQuestions(html)
+    questions
   }, url)
 }
 
-/** Fetch a posting and return what the AI can learn about it. Throws when the page cannot be read. */
-export async function defaultDiscover(url, { fetchImpl = fetch, timeout = 15_000 } = {}) {
-  const board = parseGreenhouse(url)
-  if (board) {
-    const api = await fetchPage(greenhouseApi(board, true), fetchImpl, timeout).catch(() => null)
-    if (api?.status === 200) return fromGreenhouse(JSON.parse(api.html), url)
+export async function defaultDiscover(url, { launch } = {}) {
+  const browser = await (launch ?? connectChrome)()
+  let page
+  try {
+    page = await browser.newPage()
+    const pages = []
+    const origin = new URL(url).origin
+    const capture = async (target) => {
+      const response = await page.goto(target, { waitUntil: 'networkidle2', timeout: 30_000 })
+      if (response && !response.ok()) throw new Error(`The page returned HTTP ${response.status()}.`)
+      if (new URL(page.url()).origin !== origin) throw new Error('The application redirected to another site. Add the direct application URL.')
+      const inventory = await inspectPage(page)
+      pages.push({ capturedAt: new Date().toISOString(), ...inventory })
+      return inventory
+    }
+    let inventory = await capture(url)
+    const posting = extractPosting(await page.content(), url, [])
+    const fields = (snapshot) => snapshot.entries.filter((entry) =>
+      (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.disabled && !entry.readOnly)
+    if (!fields(inventory).length) {
+      const target = await applicationLink(page, origin)
+      if (target) inventory = await capture(target)
+    }
+    const questions = fields(inventory).map((field) => ({
+      name: field.id ?? field.name ?? undefined,
+      label: field.label || field.name || `Field ${field.number}`,
+      required: field.required,
+      type: field.tag === 'textarea' ? 'textarea' : field.tag === 'input' && ['', 'text', 'email', 'tel', 'url', 'number', 'search'].includes(field.type)
+        ? 'text' : field.type === 'file' ? 'file' : field.kind === 'dropdown' ? 'select' : field.type || 'other',
+      selector: field.id && SAFE_ID.test(field.id) && !field.selector.includes(' >>>> ')
+        ? `[id="${field.id}"]` : field.selector
+    }))
+    return {
+      ...posting,
+      unknown: posting.unknown.filter((key) => key !== 'applicationQuestions' || !questions.length),
+      questions: buildQuestions(questions),
+      applicationUrl: page.url(),
+      pages
+    }
+  } finally {
+    await page?.close().catch(() => {})
+    await releaseChrome(browser, Boolean(launch))
   }
-  const page = await fetchPage(url, fetchImpl, timeout)
-  if (page.status >= 400) throw new Error(`The posting returned HTTP ${page.status}.`)
-  return extractPosting(page.html, url)
 }

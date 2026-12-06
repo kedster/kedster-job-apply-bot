@@ -1,4 +1,4 @@
-import puppeteer from 'puppeteer'
+import { connectChrome, releaseChrome } from './chrome.mjs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { assertHttpUrl } from './tasks.mjs'
@@ -27,7 +27,8 @@ export function jobLinks(anchors, pageUrl) {
     if (!url) continue
     const ats = ATS_HOSTS.test(url.hostname)
     if (!ats && !JOB_PATH.test(url.pathname)) continue
-    if (NOT_JOB.test(url.pathname) && !ats) continue
+    if (NOT_JOB.test(url.pathname)) continue
+    if (url.hostname === 'my.greenhouse.io' && !JOB_PATH.test(url.pathname)) continue
     if (url.pathname === '/' || url.pathname === new URL(pageUrl).pathname) continue
     url.hash = ''
     if (!out.has(url.href)) out.set(url.href, { url: url.href, title: clean(anchor.text) })
@@ -53,25 +54,68 @@ export function applyLink(anchors, pageUrl) {
   return pageUrl
 }
 
-const readAnchors = (page) => page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => ({ href: a.href, text: a.innerText || a.getAttribute('aria-label') || '' })))
+const readAnchors = (page) => page.evaluate(() => [...document.querySelectorAll('a[href]')].map((a) => ({
+  href: a.href,
+  text: a.innerText || a.getAttribute('aria-label') || '',
+  rel: a.rel,
+  label: a.getAttribute('aria-label')
+})))
+
+function nextResultsPage(anchors, currentUrl, start) {
+  for (const anchor of anchors) {
+    if (!anchor.rel?.split(/\s+/).includes('next') && !/^next(?: page)?\s*[›»→]?$/i.test((anchor.label || anchor.text).trim())) continue
+    const target = parse(anchor.href, currentUrl)
+    if (target?.origin !== start.origin || target.pathname !== start.pathname) continue
+    for (const key of new Set(start.searchParams.keys())) {
+      if (!target.searchParams.has(key)) {
+        for (const value of start.searchParams.getAll(key)) target.searchParams.append(key, value)
+      }
+    }
+    target.hash = ''
+    return target.href
+  }
+  return null
+}
 
 /**
  * Open a job-board page using a persistent (already signed-in) Chrome profile,
  * collect job links, follow each to find the real application URL.
  * Returns [{url, title, company, notes}] ready for Funnel.importJobs.
  */
-export async function collectJobs(startUrl, { userDataDir, headless = false, maxJobs = 25, chromeArgs = [], launch, onProgress = () => {} } = {}) {
+export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress = () => {} } = {}) {
   assertHttpUrl(startUrl)
-  const limit = Math.min(Math.max(Number(maxJobs) || 25, 1), 200)
-  const browser = await (launch ?? (() => puppeteer.launch({ headless, userDataDir, args: chromeArgs })))()
+  const start = new URL(startUrl)
+  const limit = Math.min(Math.max(Number(maxJobs) || 25, 1), 5000)
+  const browser = await (launch ?? connectChrome)()
+  let page
   try {
-    const page = await browser.newPage()
-    await page.goto(startUrl, { waitUntil: 'networkidle2', timeout: 45000 })
-    for (let i = 0; i < 3; i++) {
-      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
-      await new Promise((resolve) => setTimeout(resolve, 500))
+    page = await browser.newPage()
+    const results = new Map()
+    const visited = new Set()
+    let listing = start.href
+    while (listing && !visited.has(listing) && results.size < limit) {
+      visited.add(listing)
+      await page.goto(listing, { waitUntil: 'networkidle2', timeout: 45000 })
+      if (start.hostname === 'my.greenhouse.io' && new URL(page.url()).pathname !== start.pathname) {
+        throw new Error('Chrome did not reach the Greenhouse search results. Open this URL in the configured Chrome profile and check whether Greenhouse asks you to sign in.')
+      }
+      let anchors
+      let idle = 0
+      while (idle < 3 && results.size < limit) {
+        anchors = await readAnchors(page)
+        const before = results.size
+        for (const job of jobLinks(anchors, page.url())) {
+          if (!results.has(job.url)) results.set(job.url, job)
+        }
+        idle = before === results.size ? idle + 1 : 0
+        if (idle < 3 && results.size < limit) {
+          await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
+          await new Promise((done) => setTimeout(done, 500))
+        }
+      }
+      listing = nextResultsPage(anchors, page.url(), start)
     }
-    const found = jobLinks(await readAnchors(page), page.url()).slice(0, limit)
+    const found = [...results.values()].slice(0, limit)
     onProgress(`Found ${found.length} job link(s).`)
     const jobs = []
     for (const job of found) {
@@ -86,7 +130,8 @@ export async function collectJobs(startUrl, { userDataDir, headless = false, max
     }
     return jobs
   } finally {
-    await browser.close()
+    await page?.close().catch(() => {})
+    await releaseChrome(browser, Boolean(launch))
   }
 }
 
@@ -98,7 +143,7 @@ export function jobsToCsv(jobs) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [url, max] = process.argv.slice(2)
-  if (!url) { console.error('Usage: npm run collect -- <job-board-url> [maxJobs]  (set CHROME_PROFILE to your signed-in Chrome profile dir)'); process.exit(1) }
-  const jobs = await collectJobs(url, { userDataDir: process.env.CHROME_PROFILE ?? 'data/chrome-profile', maxJobs: max, onProgress: console.error })
+  if (!url) { console.error('Usage: npm run collect -- <job-board-url> [maxJobs] (start Chrome with npm run chrome)'); process.exit(1) }
+  const jobs = await collectJobs(url, { maxJobs: max, onProgress: console.error })
   console.log(jobsToCsv(jobs))
 }
