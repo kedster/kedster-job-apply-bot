@@ -144,3 +144,196 @@ The stub column is the answer to your MCP question: each future feature keeps a 
 | Clearance requirement | LATER | `job.clearance` |
 | Staffing agency detection | NEXT | `job.is_agency` |
 | Multi-profile personas (IC vs manager) | LATER | `profile.variant_id` |
+
+### Generation
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Resume generation | NOW | — |
+| Cover letter generation | NOW | — |
+| Uncapped generation | NOW | — |
+| Resume reuse on similarity | NEXT | `file.reused_from, file.similarity` |
+| Versioning with rollback | NEXT | `file.version` |
+| Changelog of emphasis | NEXT | `file.changelog` |
+| Truthfulness guard | NEXT | `file.facts_used[]` |
+| Tone variants | LATER | `file.tone` |
+| Length variants | LATER | `file.length` |
+| Language variants | LATER | `file.lang` |
+| Company-specific templates | LATER | `file.template_id` |
+| Plain-text resume variant | NEXT | `file.kind = resume_txt` |
+| docx output | NEXT | `file.format` |
+| Compression to size limit | LATER | `file.bytes_after` |
+| ATS keyword coverage | NEXT | `file.ats_coverage` |
+| ATS parse check | NEXT | `file.ats_parse_ok` |
+| Gap explanation drafts | LATER | `file.narrative_type` |
+| Career-change framing | LATER | same |
+| Return-to-work framing | LATER | same |
+| A/B test resume variants | LATER | `file.variant_id, app.outcome` |
+
+### Application execution
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| CDP fill | NOW | — |
+| Extension fill, flagged | NOW | — |
+| Resolver tier chain | NOW | `selector.tier` |
+| Claim gate | NOW | `claim table` |
+| Read-back verification | NOW | `trace.event.ok` |
+| Trace recording | NOW | — |
+| Attach resume | NOW | — |
+| Paste cover letter | NOW | — |
+| Manual takeover handoff | NOW | `job.state = operator_filled` |
+| Trace replay | NEXT | `trace.replayable` |
+| Selector library healing | NEXT | `selector table` |
+| Confidence scoring per field | NEXT | `selector.confidence` |
+| Answer bank | NOW | `answer table` |
+| Long-answer cache | NEXT | `answer.hash` |
+| Multi-file attach | LATER | `file.kind enum` |
+| Portfolio / writing sample / transcript | LATER | same |
+| No-submit gate | NOW | — |
+
+### Accounts and auth
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Account creation | NOW | `account table` |
+| Throwaway password | NOW | `account.password_mode` |
+| Reset reminder | NOW | `account.reset_due` |
+| IMAP code capture | NOW | `mail table` |
+| Session persistence check | NEXT | `account.session_seen_at` |
+| Optional local vault | LATER | `account.vault_ref` |
+| Credential rotation | LATER | `account.rotated_at` |
+
+### Communication
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Follow-up drafts day 7 / 14 / close | NEXT | `outreach table` |
+| Recruiter contact discovery | NEXT | `contact table` |
+| Referral request drafts | LATER | `contact.relationship` |
+| Warm-intro path detection | LATER | `contact.path_degree` |
+| Thank-you notes | NEXT | `outreach.kind` |
+| Mail-merge CSV export | NEXT | — |
+| Telegram / Slack notify | LATER | `notify.channel` |
+| Desktop notifications | NOW | `notify.channel = desktop` |
+| Daily digest | LATER | `digest table` |
+
+### Pipeline and tracking
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| CSV source of truth | NOW | — |
+| States incl. HELD and operator_filled | NOW | `app.state enum` |
+| Queue that never idles | NOW | — |
+| Stale warning at day 7 | NEXT | `app.next_action_due` |
+| Next action with due date | NEXT | same |
+| Screenshot at submit | NEXT | `file.kind = submit_shot` |
+| Which files and versions used | NOW | `app.files_used[]` |
+| Rejection reason capture | NEXT | `app.rejection_reason` |
+| Deadline countdown | LATER | `job.apply_by` |
+| Interview countdown | LATER | `interview.at` |
+| Streak / goal tracking | LATER | `metric table` |
+| Offer comparison | LATER | `offer table` |
+| Total comp calculator | LATER | `offer.components` |
+| Export JSON backup | NEXT | — |
+
+### Research and intel
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Company dossier | LATER | `company.dossier` |
+| Funding / headcount trend | LATER | `company.signals` |
+| Layoff history | LATER | `company.signals` |
+| Glassdoor summary | LATER | `company.reviews_summary` |
+| Salary benchmark from collected data | LATER | `job.salary_* already collected` |
+| Highlight-and-explain on a posting | LATER | — |
+
+### Interview
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Per-job brief | LATER | `prep table` |
+| STAR stories from work history | LATER | `prep.star` |
+| Predicted questions | LATER | `prep.questions` |
+| Questions to ask them | LATER | `prep.ask_them` |
+| Asked-question tracking | LATER | `interview.questions_asked` |
+| Mock interview, voice | LATER | `interview.mode` |
+| Post-interview debrief | LATER | `interview.debrief` |
+
+### Offer and negotiation
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Negotiation script | LATER | `offer.script` |
+| Comp benchmarks | LATER | `offer.comps` |
+| Deadline tracking | LATER | `offer.expires_at` |
+
+### Learning and corpus
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Trace corpus | NOW | — |
+| Drift detection | NOW | `trace.drift` |
+| Outcome → score feedback | LATER | `app.outcome` |
+| Metrics per host | NEXT | `metric table` |
+| Failure taxonomy | NOW | `app.error_kind` |
+
+### Data and portability
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| MCP tool contract v1 | NOW | — |
+| schema version on every record | NOW | — |
+| Filesystem storage | NOW | `storage.provider` |
+| Drive provider | NEXT | same |
+| OneDrive / S3 / fileserver | LATER | same |
+| Migration runner | NEXT | `migration table` |
+| Audit log | NEXT | `event table` |
+| MCP resources for other agents | LATER | `resource definitions` |
+
+### Operator UX
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| Drawer | NOW | — |
+| Popup queue | NEXT | — |
+| "Park this" button | NOW | — |
+| Takeover shortcut | NOW | — |
+| One-line status per job | NEXT | — |
+| Flag inspector showing resolved values | NEXT | — |
+| Quiet hours | NEXT | `schedule.quiet` |
+
+### Reliability and ops
+
+| Feature | Status | Keeps alive via |
+| --- | --- | --- |
+| HELD state and notify | NOW | — |
+| File input retry-once | NOW | — |
+| Generation never blocks parking | NOW | — |
+| Fallback to CDP fill | NOW | — |
+| Rate-limit telemetry per host | NEXT | `metric.host_429` |
+| Health endpoint | NEXT | — |
+| Backups | NEXT | — |
+| Contract tests | NOW | — |
+
+### Cut
+
+Multi-user, mobile app, i18n beyond one language, cloud sync, browser-native AI, résumé design studio, gamification, blockchain anything.
+
+### Stub rules
+
+- Reserved fields are nullable and carry no logic until the feature lands.
+- Every stub gets a contract test asserting it round-trips.
+- Stubs are declared in the schema with a reserved: true marker so nobody deletes them as dead.
+- If a stub survives 90 days unused, keep the field and drop any half-written code.
+
+### Reality check
+
+That's about 130 items. Roughly 60% will never ship. The NOW set is 38 of them and already fills your five days — so treat NEXT as the only thing you commit to after day 5, and STUB as free insurance you get by typing a field name today.
+
+### Scope and implementation notes
+
+- This inventory records target statuses. Implementation and acceptance are tracked in the workstation checklist.
+- The Kedster MCP extension is a separate track. Its NOW entry does not authorize live writes before the shared contract tests pass.
+- Reconcile the Accounts and auth entries with the basic app’s manual sign-in and verification boundary before implementing them.
+- The current basic app keeps its existing store until the shared store contract and migration path are verified.
