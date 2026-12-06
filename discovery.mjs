@@ -291,7 +291,7 @@ export async function defaultDiscover(url, { launch } = {}) {
     let inventory = await capture(url)
     const posting = extractPosting(await page.content(), url, [])
     const fields = (snapshot) => snapshot.entries.filter((entry) =>
-      (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.disabled && !entry.readOnly)
+      (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.siteControl && !entry.disabled && !entry.readOnly)
     if (!fields(inventory).length) {
       const target = await applicationLink(page, origin)
       if (target) inventory = await capture(target)

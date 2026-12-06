@@ -16,11 +16,11 @@ import { actionSelector, matchesCapturedTarget, typeText } from './browser-field
 const LOG_LIMIT = 500
 const CONFIRMATION_TEXT = 'thank you for (applying|your application)|application (has been |was )?(received|submitted)|successfully submitted'
 const correctionLabel = (label) => label.replace(/\s+/g, ' ').trim().toLowerCase()
-const canCorrect = (field) => ['field', 'dropdown'].includes(field.kind) && !field.disabled && !field.readOnly &&
+const canCorrect = (field) => ['field', 'dropdown'].includes(field.kind) && !field.siteControl && !field.disabled && !field.readOnly &&
   typeof field.label === 'string' && Boolean(field.label.trim()) && !sensitiveCategory(field.label) &&
   (field.tag === 'textarea' || (field.tag === 'input' && ['text', 'search', 'email', 'tel', 'url', 'number'].includes(field.type)))
 const canReplay = (field) => canCorrect(field) || (field.tag === 'select' && field.kind === 'dropdown' &&
-  !field.disabled && !field.readOnly && Boolean(field.label?.trim()) && !sensitiveCategory(field.label))
+  !field.siteControl && !field.disabled && !field.readOnly && Boolean(field.label?.trim()) && !sensitiveCategory(field.label))
 
 async function selectAvailableOption(element, value) {
   const available = await element.evaluate((node, answer) =>
@@ -236,8 +236,15 @@ export class Runner extends EventEmitter {
       this.#assertOrigin(task)
       const snapshot = await inspectPage(this.page)
       this.#assertOrigin(task)
-      const matches = snapshot.entries.filter((field) => canReplay(field) && field.tag === correction.tag &&
+      const matching = snapshot.entries.filter((field) => field.tag === correction.tag &&
         field.type === correction.type && correctionLabel(field.label) === correction.label)
+      const matches = matching.filter(canReplay)
+      if (!matches.length && matching.some((field) => field.siteControl)) {
+        const warning = `Skipped saved correction for site navigation: ${correction.label}.`
+        pending.push(warning)
+        this.log(warning, 'warn')
+        continue
+      }
       if (snapshot.truncated || matches.length !== 1) {
         throw new Error(`Could not uniquely find the corrected field "${correction.label}"; review it manually.`)
       }
@@ -312,7 +319,7 @@ export class Runner extends EventEmitter {
     if (JSON.stringify(snapshot) !== JSON.stringify(frame.snapshot)) {
       throw Object.assign(new Error('The page changed; refresh the training screen.'), { status: 409 })
     }
-    const entries = snapshot.entries.filter((entry) => entry.kind === 'field' || entry.kind === 'dropdown')
+    const entries = snapshot.entries.filter((entry) => !entry.siteControl && (entry.kind === 'field' || entry.kind === 'dropdown'))
     const selected = await page.evaluate(({ x, y, entries }) => {
       let hit = document.elementFromPoint(x, y)
       while (hit?.shadowRoot) {

@@ -35,3 +35,4 @@
 - `collector.test.mjs`, `demo.test.mjs`, `funnel.test.mjs`, and `tasks.test.mjs` cover collection, Chrome attachment, handoffs, pacing, retained tabs, and operator submission.
 - `README.md` documents startup, controls, and expected outcomes.
 - `TODO.md` records the audit and remaining live-site verification.
+- Nebius follow-up in `page-inventory.mjs`, `runner.mjs`, `discovery.mjs`, `public/index.html`, and `tasks.test.mjs` excludes site navigation from correction and discovery, skips old site-search corrections, and flags the required city picker for manual review.

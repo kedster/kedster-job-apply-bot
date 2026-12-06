@@ -265,7 +265,7 @@ function renderPanel() {
       if (selected === id && view === 'correction') renderPanel()
     })
     panel.append(
-      el('div', { textContent: 'After rejecting, find the missed text field, enter your answer, then rerun. The bot stops at review and does not submit automatically. Answers stay local.' }),
+      el('div', { textContent: 'Choose an application text field to correct and rerun. Use Chrome to choose options in city pickers and other custom dropdowns.' }),
       el('div', { className: 'row' }, scan),
       el('div', { id: 'correction-message', textContent: correctionMessage })
     )

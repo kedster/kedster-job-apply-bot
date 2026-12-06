@@ -688,8 +688,11 @@ test('a prepared task can rerun with a missed location', async (t) => {
   const board = createServer((req, res) => {
     if (req.method === 'POST') submissions++
     res.setHeader('Content-Type', 'text/html')
-    res.end(`<form method="post"><label>Email<input id="email" type="email" required></label>
-      <label>Location<input id="location" role="combobox" required></label><button type="submit">Submit</button></form>`)
+    res.end(`<header><input id="site-search" aria-label="Search" onblur="this.value=''"></header>
+      <form method="post"><label>Email<input id="email" type="email" required></label>
+      <label>Location<input id="location" role="combobox" required></label>
+      <button type="button" role="combobox" aria-label="City * (required)">Select your city</button>
+      <button type="submit">Submit</button></form>`)
   })
   board.listen(0, '127.0.0.1')
   await once(board, 'listening')
@@ -706,12 +709,17 @@ test('a prepared task can rerun with a missed location', async (t) => {
     ],
     autoQueue: true
   })
+  task.corrections = [{ label: 'search', tag: 'input', type: 'text', value: 'Example city', taskUrl: task.url }]
   await app.runner.start()
   assert.equal(await app.runner.page.$eval('#location', (node) => node.value), '')
+  assert.equal(await app.runner.page.$eval('#site-search', (node) => node.value), '')
+  assert.ok(task.pending.some((item) => item.includes('Skipped saved correction for site navigation: search')))
+  assert.ok(task.pending.some((item) => item.includes('City * (required)')))
   assert.equal(task.submitAttempted, false)
   assert.equal(task.status, 'done')
   const base = `http://127.0.0.1:${app.server.address().port}`
   const scan = await (await fetch(`${base}/api/tasks/${task.id}/correction`)).json()
+  assert.ok(!scan.fields.some((field) => field.label === 'Search'))
   const location = scan.fields.find((field) => field.label === 'Location')
   assert.ok(location)
   assert.ok(scan.fields.find((field) => field.label === 'Email').number < location.number)
@@ -744,7 +752,7 @@ test('a prepared task can rerun with a missed location', async (t) => {
   await ui.select('[aria-label="Missed field"]', option)
   await ui.type('[aria-label="Correct answer"]', 'Example city')
   await ui.evaluate(() => [...document.querySelectorAll('#panel button')].find((button) => button.textContent === 'Save correction and rerun').click())
-  await until(() => task.status === 'done' && task.corrections?.length)
+  await until(() => task.status === 'done' && task.corrections?.length === 2)
   assert.equal(await app.runner.page.$eval('#email', (node) => node.value), 'sample@example.test')
   assert.equal(await app.runner.page.$eval('#location', (node) => node.value), 'Example city')
   assert.ok(task.pending.some((item) => item.includes('Verify corrected field: Location')))

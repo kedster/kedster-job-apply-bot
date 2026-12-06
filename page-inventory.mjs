@@ -102,6 +102,12 @@ export async function inspectPage(page) {
       if (!forms.has(form)) forms.set(form, forms.size + 1)
       return forms.get(form)
     }
+    const inSiteChrome = (element) => {
+      for (let node = element; node; node = node.getRootNode().host) {
+        if (node.closest('header, nav, footer, [role="banner"], [role="navigation"], [role="contentinfo"], [role="search"]')) return true
+      }
+      return false
+    }
     function* walk(root) {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
       let node
@@ -142,9 +148,11 @@ export async function inspectPage(page) {
         rect: (() => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } })()
       }
       if (isField) {
+        entry.siteControl = inSiteChrome(node)
         entry.id = node.id || null
         entry.name = node.getAttribute('name')
-        entry.required = Boolean(node.required || node.getAttribute('aria-required') === 'true')
+        entry.required = Boolean(node.required || node.getAttribute('aria-required') === 'true' ||
+          (entry.form !== null && /(?:[*]\s*$|\(required\)\s*$)/i.test(entry.label)))
         entry.missing = node.required ? Boolean(node.validity?.valueMissing) : null
         entry.invalid = Boolean((node.validity && !node.validity.valid) ||
           ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid')))
@@ -196,7 +204,7 @@ export async function inspectPage(page) {
 
 export function summarizeValidation(inventory) {
   const fields = inventory.entries.filter((entry) =>
-    (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.disabled && !entry.readOnly)
+    (entry.kind === 'field' || entry.kind === 'dropdown') && !entry.siteControl && !entry.disabled && !entry.readOnly)
   const describe = ({ number, label, selector, required, type }) => ({ number, label, selector, required, type })
   return {
     unanswered: fields.filter((field) => field.filled === false).map(describe),
