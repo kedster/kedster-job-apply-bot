@@ -1,6 +1,7 @@
 import { collectJobs, jobsToCsv } from './collector.mjs'
 import { defaultDiscover } from './discovery.mjs'
 import { ApplicationPacer } from './pacing.mjs'
+import { Recorder } from './recorder.mjs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, resolve } from 'node:path'
@@ -66,6 +67,7 @@ export const API_DESCRIPTION = {
     'POST /api/tasks/:id/queue': 'Put the task in the run queue.',
     'POST /api/tasks/:id/stop': 'Stop a running task or dequeue a queued one.',
     'POST /api/tasks/:id/approve | reject | focus': 'Continue or stop a human-input hold, or focus a prepared Chrome tab.',
+    'GET|POST /api/tasks/:id/trace': 'Read the latest application trace, save an operator field mapping, or request template promotion.',
     'POST /api/queue/start | pause': 'Start or pause the sequential queue.',
     'GET /api/logs': 'Recent log entries.',
     'GET /api/job-search/preferences': 'Read optional jobSearch preferences from the local profile.',
@@ -87,7 +89,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft, launch, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000 } = {}) {
+export async function createApp({ dataFile, profilePath, draft, launch, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot } = {}) {
   const store = new TaskStore(dataFile)
   await store.load()
   const training = new TrainingStore(dataFile && resolve(dirname(dataFile), 'training.json'))
@@ -107,7 +109,8 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     reviewTabs.delete(job.id)
     return page
   }
-  const runner = new Runner(store, { profilePath, draft, launch, takeTab, aiAssist, planner, reportFailure, training, inventories, feedback, pacer, fieldDelay, emailWait })
+  const recorder = traceRoot ? new Recorder(traceRoot, (error) => runner.log(`Trace write failed (${error.code ?? 'unknown error'}).`, 'error')) : null
+  const runner = new Runner(store, { profilePath, draft, launch, takeTab, aiAssist, planner, reportFailure, training, inventories, feedback, recorder, pacer, fieldDelay, emailWait })
   const reviewCooldowns = new Map()
   let reviewTail = Promise.resolve()
   const browserReview = (id, url) => {
@@ -228,7 +231,13 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
       if (verb === 'recheck') return send(response, 200, await funnel.recheck(id))
       if (verb === 'stop') return send(response, 200, await funnel.stopJob(id))
       if (verb === 'answers') return send(response, 200, await funnel.answer(id, (await readBody(request)).answers))
-      if (verb === 'resolve') return send(response, 200, await funnel.resolve(id, (await readBody(request)).outcome))
+      if (verb === 'resolve') {
+        const { outcome } = await readBody(request)
+        const job = await funnel.resolve(id, outcome)
+        const task = store.list().find((candidate) => candidate.id === job.taskId)
+        if (outcome === 'submitted' && task) await recorder?.confirm(task)
+        return send(response, 200, job)
+      }
     }
     return send(response, 404, { error: 'Not found.' })
   }
@@ -279,6 +288,10 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     const match = path.match(/^\/api\/tasks\/([0-9a-f-]{36})(?:\/([a-z]+))?$/)
     if (match) {
       const [, id, verb] = match
+      if (verb === 'trace' && (method === 'GET' || method === 'POST')) {
+        if (!recorder) return send(response, 409, { error: 'Recording is unavailable in this workstation session.' })
+        return send(response, 200, await recorder.review(store.get(id), method === 'POST' ? await readBody(request) : undefined))
+      }
       if (verb === 'correction') {
         const task = store.get(id)
         assertCorrectionEligible(task)
@@ -419,6 +432,7 @@ async function main() {
   const port = Number(process.env.PORT ?? 3000)
   const app = await createApp({
     dataFile: resolve(process.env.DATA_FILE ?? 'data/tasks.json'),
+    traceRoot: resolve('traces'),
     profilePath: process.env.PROFILE ?? 'profile.json',
     aiAssist: process.env.AI_ASSIST === '1',
     reportFailure: createFailureReporter(process.env.GITHUB_ERROR_REPORT_REPO),

@@ -151,6 +151,16 @@ export async function inspectPage(page) {
         entry.siteControl = inSiteChrome(node)
         entry.id = node.id || null
         entry.name = node.getAttribute('name')
+        entry.ariaLabel = node.getAttribute('aria-label')
+        entry.placeholder = node.getAttribute('placeholder')
+        const preceding = node.previousElementSibling
+        entry.precedingText = preceding?.matches('label,legend,p,span') ? preceding.textContent.trim().slice(0, 300) : null
+        const fieldset = node.closest('fieldset')
+        entry.fieldsetPosition = fieldset
+          ? `${fieldset.querySelector('legend')?.textContent.trim() ?? ''}:${[...fieldset.querySelectorAll('input,textarea,select')].indexOf(node) + 1}`
+          : null
+        entry.frame = 'main'
+        entry.shadowPath = entry.selector.split(' >>>> ').slice(0, -1)
         entry.required = Boolean(node.required || node.getAttribute('aria-required') === 'true' ||
           (entry.form !== null && /(?:[*]\s*$|\(required\)\s*$)/i.test(entry.label)))
         entry.missing = node.required ? Boolean(node.validity?.valueMissing) : null

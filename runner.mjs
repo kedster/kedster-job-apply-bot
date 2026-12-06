@@ -44,7 +44,7 @@ class Handoff extends Error {
  * `log`, `frame`, and `state` events for the workstation view.
  */
 export class Runner extends EventEmitter {
-  constructor(store, { profilePath = 'profile.json', draft = draftAnswer, launch, takeTab = () => null, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback, pacer = new ApplicationPacer(), fieldDelay = 250, emailWait = 90_000 } = {}) {
+  constructor(store, { profilePath = 'profile.json', draft = draftAnswer, launch, takeTab = () => null, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback, recorder, pacer = new ApplicationPacer(), fieldDelay = 250, emailWait = 90_000 } = {}) {
     super()
     this.store = store
     this.profilePath = resolve(profilePath)
@@ -75,6 +75,7 @@ export class Runner extends EventEmitter {
     this.pageInventories = inventories ?? new PageInventoryStore()
     this.training = training
     this.feedback = feedback
+    this.recorder = recorder
     this.trainingSelection = null
     this.trainingSnapshot = null
     this.correctionSnapshot = null
@@ -172,6 +173,7 @@ export class Runner extends EventEmitter {
     if (this.page !== page || this.pageTaskId !== id || page.isClosed() || page.url() !== url) {
       throw Object.assign(new Error('The page changed while it was being inspected; try again.'), { status: 409 })
     }
+    await this.recorder?.snapshot(id)
     return this.pageInventories.add(id, snapshot)
   }
 
@@ -461,6 +463,7 @@ export class Runner extends EventEmitter {
     this.log(`Starting "${task.title}"`)
     let stage = 'startup'
     try {
+      if (!handoff) await this.recorder?.start(task)
       await this.#ensureBrowser()
       if (this.page && this.page !== handoff?.page && !this.page.isClosed() &&
           !this.preparedPages.has(this.page) && ![...this.parked.values()].some((parked) => parked.page === this.page)) await this.page.close()
@@ -469,9 +472,11 @@ export class Runner extends EventEmitter {
       this.pageTaskId = task.id
       if (!handoff) {
         const page = this.page
+        await this.recorder?.attach(task, page)
         await page.exposeFunction('__applicationPointerInterrupt', () => {
           if (this.current?.id === task.id && this.page === page) {
             this.pointerMoved = true
+            this.recorder?.source(task.id, 'operator')
             this.pointerInterrupt.abort()
           }
         })
@@ -503,6 +508,7 @@ export class Runner extends EventEmitter {
         try {
           if (action.type !== 'open') await this.#checkGate()
           try {
+            if (['fill', 'type'].includes(action.type)) this.recorder?.source(task.id, 'profile')
             await this.#perform(task, action)
           } catch (error) {
             if (error instanceof Cancelled || error instanceof Handoff || task.cancelRequested) throw error
@@ -511,6 +517,8 @@ export class Runner extends EventEmitter {
               throw new Handoff('error', `The ${action.type} step could not finish. ${error.message} Correct the issue in Chrome, then choose Continue to retry this step.`)
             }
             throw error
+          } finally {
+            this.recorder?.source(task.id, 'operator')
           }
           if (action.type !== 'submit') await this.#checkGate()
           if (['click', 'type', 'wait', 'screenshot'].includes(action.type)) await this.capturePage(task.id)
@@ -528,14 +536,19 @@ export class Runner extends EventEmitter {
         await this.#prepareForManualSubmission(task, {})
       }
       await this.store.setStatus(task, 'done')
+      if (!task.prepared) await this.recorder?.outcome(task.id, 'abandoned')
       this.log(`Finished "${task.title}"`)
     } catch (error) {
       if (error instanceof Handoff) {
         await this.#park(task, error)
       } else if (error instanceof Cancelled) {
+        await this.recorder?.record(task.id, { event: 'intervention', type: 'stop' })
+        await this.recorder?.outcome(task.id, 'abandoned')
         await this.store.setStatus(task, 'cancelled', { error: null })
         this.log(`Stopped "${task.title}"`, 'warn')
       } else {
+        await this.recorder?.record(task.id, { event: 'failure', type: stage })
+        await this.recorder?.outcome(task.id, 'blocked')
         await this.store.setStatus(task, 'failed', { error: error.message })
         this.log(`Failed: ${error.message}`, 'error')
         if (this.reportFailure) {
@@ -586,9 +599,18 @@ export class Runner extends EventEmitter {
         const profile = JSON.parse(await readFile(this.profilePath, 'utf8'))
         if (action.values) profile.values = { ...profile.values, ...action.values }
         if (!fields && !this.aiAssist) throw new Error('This URL has no preset; give the fill action a fields array or enable AI_ASSIST.')
-        const onField = (message, field) => this.log(`${message} (${field}).`)
+        const onField = (message, field) => {
+          this.log(`${message} (${field}).`)
+          if (message === 'Attached file') this.recorder?.record(task.id, { event: 'file', selector: field, value: '[REDACTED]' }, 'profile')
+        }
+        const context = fields && await this.captureFillContext(task.id)
+        const plan = fields && await this.recorder?.plan(task, context.currentPage, fields)
+        if (plan?.pending.length) {
+          task.pending = plan.pending
+          throw new Handoff('drift', 'A saved field mapping changed. Open Trace review, map the field, then choose Continue.')
+        }
         const pending = fields
-          ? await fillApplication(page, { url: task.url, fields, context: JSON.stringify(await this.captureFillContext(task.id)) },
+          ? await fillApplication(page, { url: task.url, fields: plan?.fields ?? fields, context: JSON.stringify(context) },
             profile, this.profilePath, this.draft, onField, this.waitForField)
           : await assistFill(page, profile, this.profilePath, this.planner,
             () => this.log('Opening the application link on the same origin.'), true,
@@ -596,7 +618,14 @@ export class Runner extends EventEmitter {
               const context = await this.captureFillContext(task.id)
               this.log(`Processing ${context.earlierPages.length + 1} page captures before filling.`)
               return context
-            }, onField, this.waitForField)
+            }, onField, this.waitForField, this.recorder && (async (snapshot, proposed) => {
+              const resolved = await this.recorder.plan(task, snapshot, proposed, 'ai')
+              if (resolved.pending.length) {
+                task.pending = resolved.pending
+                throw new Handoff('drift', 'A saved AI field mapping changed. Open Trace review, map the field, then choose Continue.')
+              }
+              return resolved.fields
+            }))
         task.pending = [...pending, ...await this.applyCorrections(task)]
         const validation = await this.validatePage(task.id)
         for (const field of [...validation.invalid, ...validation.unknownRequired]) {
@@ -672,6 +701,8 @@ export class Runner extends EventEmitter {
     }, this.emailWait) : null
     timer?.unref()
     this.parked.set(task.id, { page, timer })
+    await this.recorder?.record(task.id, { event: 'intervention', type: kind })
+    await this.recorder?.outcome(task.id, 'blocked', true)
     this.log(message, 'warn', task.id)
     await this.store.setStatus(task, 'awaiting_approval', { attention: message })
     await this.capturePage(task.id).catch(() => {})
@@ -689,6 +720,7 @@ export class Runner extends EventEmitter {
       if (!task.pending.includes(message)) task.pending.push(message)
     }
     task.prepared = true
+    await this.recorder?.outcome(task.id, 'blocked', true)
     this.log('Prepared for manual submission. Review and submit in Chrome. The tab will stay open.')
     this.#watchSubmission(task, action, this.page)
   }
@@ -713,6 +745,7 @@ export class Runner extends EventEmitter {
         if (attention !== task.attention) {
           task.attention = attention
           if (attention) this.log(attention, 'warn', task.id)
+          if (attention) await this.recorder?.record(task.id, { event: 'intervention', type: gate })
           await this.store.touch(task)
         }
         if (gate || new URL(page.url()).origin !== new URL(task.url).origin) return
@@ -725,6 +758,8 @@ export class Runner extends EventEmitter {
         this.log('Recorded the confirmation after manual submission.', 'info', task.id)
         const snapshot = await inspectPage(page)
         await this.pageInventories.add(task.id, snapshot)
+        await this.recorder?.snapshot(task.id)
+        await this.recorder?.outcome(task.id, 'complete')
         clearInterval(timer)
       } catch {
         // Navigation can replace the page while it is being inspected. The next poll checks it again.
@@ -755,6 +790,7 @@ export class Runner extends EventEmitter {
     if (gate) throw Object.assign(new Error(GATE_MESSAGES[gate]), { status: 409 })
     if (this.parked.get(id) !== handoff || task.status !== 'awaiting_approval') return
     clearTimeout(handoff.timer)
+    await this.recorder?.record(task.id, { event: 'intervention', type: 'continue' })
     await this.store.setStatus(task, 'queued', { attention: null })
     this.start()
   }
@@ -771,6 +807,8 @@ export class Runner extends EventEmitter {
     if (handoff) {
       clearTimeout(handoff.timer)
       this.parked.delete(id)
+      await this.recorder?.record(id, { event: 'intervention', type: 'stop' })
+      await this.recorder?.outcome(id, 'abandoned')
       await this.store.setStatus(task, 'cancelled', { attention: null })
     } else if (this.current?.id === id) {
       task.cancelRequested = true
@@ -785,6 +823,7 @@ export class Runner extends EventEmitter {
     for (const { timer } of this.parked.values()) clearTimeout(timer)
     await this.looping?.catch(() => {})
     for (const { stop } of this.preparedPages.values()) stop()
+    await this.recorder?.close()
     if (this.browser) await releaseChrome(this.browser, this.ownsBrowser).catch(() => {})
     this.browser = null
   }

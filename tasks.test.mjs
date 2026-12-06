@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
 import { createApp } from './server.mjs'
+import { resolveField, RESOLUTION_TIERS } from './resolver.mjs'
+import { Recorder } from './recorder.mjs'
 import { connectChrome, releaseChrome } from './chrome.mjs'
 import { browserGate } from './browser-gates.mjs'
 import { ApplicationPacer, fieldPacer } from './pacing.mjs'
@@ -23,6 +25,19 @@ import { TrainingStore } from './training.mjs'
 
 // CI containers often lack the user namespaces Chrome's sandbox needs.
 const launch = () => puppeteer.launch({ headless: true, args: process.env.CI_NO_SANDBOX ? ['--no-sandbox'] : [] })
+
+test('trace resolver uses ordered tiers and hands label drift to the operator', () => {
+  const base = { selector: '#live', tag: 'input', type: 'text', frame: 'main' }
+  for (const [index, key] of RESOLUTION_TIERS.entries()) {
+    const field = { ...base, [key]: 'match' }
+    assert.deepEqual(resolveField(field, [field]), { field, tier: index + 1, resolvedBy: key })
+  }
+  const expected = { ...base, id: 'live', label: 'City' }
+  const current = { ...expected, label: 'Country' }
+  assert.equal(resolveField(expected, [current]).resolvedBy, 'operator')
+  assert.equal(resolveField(expected, [expected, { ...expected }]).field, null)
+  assert.equal(resolveField(expected, [current], current).tier, 1)
+})
 
 const until = async (check, timeout = 20_000) => {
   const end = Date.now() + timeout
@@ -65,16 +80,22 @@ test('concurrent task saves retain the latest state', async (t) => {
 })
 
 test('an unavailable Chrome produces a clear error without launching a browser', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'trace-startup-failure-'))
+  const recorder = new Recorder(dir)
   const store = new TaskStore()
   const task = await store.create({ url: 'https://example.com', actions: [], autoQueue: true })
   const reports = []
   const runner = new Runner(store, { launch: async () => { throw new Error('Chrome unreachable at localhost:9222') },
-    reportFailure: async (stage) => reports.push(stage) })
-  t.after(() => runner.close())
+    recorder, reportFailure: async (stage) => reports.push(stage) })
+  t.after(async () => { await runner.close(); await rm(dir, { recursive: true, force: true }) })
   await runner.start()
   assert.equal(task.status, 'failed')
   assert.match(task.error, /localhost:9222/)
   assert.deepEqual(reports, ['startup'])
+  const { meta } = await recorder.review(task)
+  assert.equal(meta.outcome, 'blocked')
+  const events = await readFile(join(dir, 'example.com', meta.id, 'steps.jsonl'), 'utf8')
+  assert.match(events, /"event":"failure","selector":null,"label":null,"type":"startup"/)
 })
 
 test('CDP attaches to an existing Chrome and disconnect leaves it running', async (t) => {
@@ -802,7 +823,7 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   t.after(() => board.close())
   let task
   const app = await createApp({
-    dataFile: join(dir, 'tasks.json'), profilePath, launch, aiAssist: true,
+    dataFile: join(dir, 'tasks.json'), traceRoot: join(dir, 'traces'), profilePath, launch, aiAssist: true,
     planner: async (_fields, context) => {
       const inventories = await app.runner.pageInventories.get(task.id)
       assert.deepEqual(JSON.parse(context), {
@@ -834,7 +855,7 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
 
 test('workstation API finishes preparation and observes manual submission', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-app-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const traceRoot = join(dir, 'traces')
   await writeFile(join(dir, 'resume.txt'), 'Sample resume')
   await writeFile(join(dir, 'profile.json'), JSON.stringify({
     values: { firstName: 'Jordan', lastName: 'Example', email: 'jordan@example.com', resume: 'resume.txt' }
@@ -843,9 +864,10 @@ test('workstation API finishes preparation and observes manual submission', asyn
   const board = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html')
     res.end(req.url === '/thanks' ? '<h1 id="confirmation">Thanks</h1>' : `
+      <script>window.fixtureMarker = 'script-should-not-be-saved'</script>
       <form action="/thanks" method="post">
         <input id="first_name" required><input id="last_name" required>
-        <input id="email" type="email" required><input id="phone" type="tel">
+        <input id="email" type="email" style="color: red" aria-label="${req.url === '/drift' ? 'Changed email' : 'Email'}" required><input id="phone" type="tel">
         <input id="resume" type="file" required>
         <button type="submit">Submit</button>
       </form>`)
@@ -855,10 +877,10 @@ test('workstation API finishes preparation and observes manual submission', asyn
   t.after(() => board.close())
   const jobUrl = `http://127.0.0.1:${board.address().port}/`
 
-  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath: join(dir, 'profile.json'), launch })
+  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath: join(dir, 'profile.json'), traceRoot, launch })
   app.server.listen(0, '127.0.0.1')
   await once(app.server, 'listening')
-  t.after(() => app.close())
+  t.after(async () => { await app.close(); await rm(dir, { recursive: true, force: true }) })
   const base = `http://127.0.0.1:${app.server.address().port}`
   const call = async (path, method = 'GET', body) => {
     const res = await fetch(base + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) })
@@ -894,9 +916,47 @@ test('workstation API finishes preparation and observes manual submission', asyn
 
   assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 409)
   assert.equal((await call(`/api/tasks/${id}`)).body.submitAttempted, false)
+  const tracePath = `/api/tasks/${id}/trace`
+  const trace = (await call(tracePath)).body
+  assert.equal(trace.meta.outcome, 'blocked')
+  assert.equal(trace.meta.promoted, false)
+  const promoted = await call(tracePath, 'POST', { operation: 'promote', traceId: trace.meta.id })
+  assert.equal(promoted.status, 200, JSON.stringify(promoted.body))
+  assert.equal(promoted.body.meta.promotionRequested, true)
+  await app.runner.page.type('#phone', '5550101000')
+  await app.runner.capturePage(id)
   await app.runner.page.click('button[type=submit]')
   await until(async () => (await call(`/api/tasks/${id}`)).body.confirmed)
   assert.ok((await call('/api/logs')).body.some((l) => /manual submission/.test(l.message)))
+  await until(async () => (await call(tracePath)).body.meta?.promoted)
+  const traceDir = join(traceRoot, '127.0.0.1', trace.meta.id)
+  const log = await readFile(join(traceDir, 'steps.jsonl'), 'utf8')
+  const entries = log.trim().split('\n').map(JSON.parse)
+  assert.ok(entries.some((entry) => entry.event === 'input' && entry.source === 'profile'))
+  assert.ok(entries.some((entry) => entry.event === 'input' && entry.source === 'operator'))
+  assert.ok(entries.some((entry) => entry.event === 'submit'))
+  assert.doesNotMatch(log, /jordan@example\.com|5550101000|resume\.txt/)
+  const snapshotDir = join(traceDir, 'snapshots')
+  const snapshots = await Promise.all((await readdir(snapshotDir)).map((name) => readFile(join(snapshotDir, name), 'utf8')))
+  assert.ok(snapshots.some((snapshot) => snapshot.includes('id="email"')))
+  assert.doesNotMatch(snapshots.join(''), /jordan@example\.com|5550101000|resume\.txt|<script|style=/)
+
+  const drifted = await call('/api/tasks', 'POST', { url: new URL('/drift', jobUrl).href, actions: created.body.actions, autoQueue: true })
+  const driftPath = `/api/tasks/${drifted.body.id}/trace`
+  await until(() => app.store.get(drifted.body.id).status === 'awaiting_approval')
+  const review = (await call(driftPath)).body
+  const [key] = Object.entries(review.fields).find(([, field]) => field.resolvedBy === 'operator')
+  const target = review.candidates.find((field) => field.label === 'Changed email')
+  const mapping = await call(driftPath, 'POST', { operation: 'map', key, number: target.number, traceId: review.meta.id })
+  assert.equal(mapping.status, 200, JSON.stringify(mapping.body))
+  assert.equal(mapping.body.fields[key].tier, 1)
+  const driftLog = await readFile(join(traceRoot, '127.0.0.1', review.meta.id, 'steps.jsonl'), 'utf8')
+  assert.match(driftLog, /"event":"drift"/)
+  assert.equal((await call(`/api/tasks/${drifted.body.id}/approve`, 'POST')).status, 200)
+  await until(() => app.store.get(drifted.body.id).status === 'done')
+  assert.equal(await app.runner.page.$eval('#email', (node) => node.value), 'jordan@example.com')
+  await app.runner.page.close()
+  await until(async () => (await call(driftPath)).body.meta?.outcome === 'abandoned')
 })
 
 test('API rejects foreign hosts and cross-origin writes', async (t) => {

@@ -2,7 +2,7 @@ import { access } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
 import { inspectPage } from './page-inventory.mjs'
-import { typeText } from './browser-fields.mjs'
+import { controlPath, typeText } from './browser-fields.mjs'
 
 const aliases = {
   firstName: /^(first name|given name|given-name|first_name|firstname)$/,
@@ -95,7 +95,7 @@ export async function applicationLink(page, origin) {
   }
 }
 
-export async function assistFill(page, profile, profilePath, planner = planFields, onNavigate = () => {}, allowNavigation = true, capture = async () => ({ currentPage: await inspectPage(page), earlierPages: [] }), onField = () => {}, waitForField = async () => {}) {
+export async function assistFill(page, profile, profilePath, planner = planFields, onNavigate = () => {}, allowNavigation = true, capture = async () => ({ currentPage: await inspectPage(page), earlierPages: [] }), onField = () => {}, waitForField = async () => {}, resolveMappings) {
   const origin = new URL(page.url()).origin
   const elements = await page.$$('pierce/input')
   try {
@@ -118,12 +118,12 @@ export async function assistFill(page, profile, profilePath, planner = planField
       if (new URL(page.url()).origin !== origin) {
         throw new Error('The application moved to a different origin; review it manually.')
       }
-      return await assistFill(page, profile, profilePath, planner, onNavigate, false, capture, onField, waitForField)
+      return await assistFill(page, profile, profilePath, planner, onNavigate, false, capture, onField, waitForField, resolveMappings)
     }
     const url = page.url()
     const snapshot = await capture()
     const fields = candidates.map(({ type, hints }, index) => ({ index, type, hints }))
-    const mappings = await planner(fields, JSON.stringify(snapshot))
+    let mappings = await planner(fields, JSON.stringify(snapshot))
     if (!Array.isArray(mappings)) throw new Error('AI returned an invalid field mapping.')
     const seen = new Set()
     for (const mapping of mappings) {
@@ -135,6 +135,17 @@ export async function assistFill(page, profile, profilePath, planner = planField
     }
     if (page.url() !== url) {
       throw new Error('The application changed during AI-assisted filling; review it manually.')
+    }
+    if (resolveMappings && mappings.length) {
+      const selectors = await Promise.all(candidates.map(({ element }) => element.evaluate(controlPath)))
+      const resolved = await resolveMappings(snapshot.currentPage, mappings.map(({ index, key }) => ({
+        selector: selectors[index], profileKey: key
+      })))
+      mappings = resolved.map(({ selector, profileKey }) => ({ index: selectors.indexOf(selector), key: profileKey }))
+      if (mappings.some(({ index, key }) => !candidates[index]?.hints.includes(key)) ||
+          new Set(mappings.map(({ index }) => index)).size !== mappings.length) {
+        throw new Error('A saved mapping does not match an eligible AI field. Review it manually.')
+      }
     }
     const pending = []
     for (const mapping of mappings) {

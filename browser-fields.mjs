@@ -14,6 +14,16 @@ export async function actionSelector(page, selector) {
   return selector
 }
 
+export function controlPath(node) {
+  const parts = []
+  for (let element = node; element; element = element.parentElement) {
+    const siblings = [...element.parentNode.children].filter((sibling) => sibling.localName === element.localName)
+    parts.unshift(`${CSS.escape(element.localName)}:nth-of-type(${siblings.indexOf(element) + 1})`)
+  }
+  const root = node.getRootNode()
+  return root.host ? `${controlPath(root.host)} >>>> ${parts.join(' > ')}` : parts.join(' > ')
+}
+
 // Runs in the browser for a selector produced by the page inventory.
 export function matchesCapturedTarget(node, selector) {
   if (!node.isConnected || node.matches(':disabled,[readonly],[aria-readonly=true]')) return false

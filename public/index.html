@@ -222,6 +222,30 @@ function renderPanel() {
     const msg = el('span', { className: 'badge' })
     save.onclick = async () => { try { await api(`/api/tasks/${task.id}`, 'PATCH', { actions: JSON.parse(area.value) }); msg.textContent = 'Saved' } catch (e) { msg.textContent = e.message } }
     panel.append(el('div', { textContent: 'Actions run top to bottom: open, fill, click, type, wait, screenshot, submit.' }), area, el('div', { className: 'row' }, save, msg))
+    const trace = el('div')
+    const tracePath = `/api/tasks/${task.id}/trace`
+    const showTrace = ({ meta, fields, candidates }) => {
+      trace.replaceChildren(el('p', { textContent: `Trace ${meta.id} · ${meta.outcome}${meta.promoted ? ' · reusable template' : meta.promotionRequested ? ' · promotion requested' : ''}` }))
+      const drifted = Object.entries(fields).filter(([, field]) => field.resolvedBy === 'operator')
+      if (drifted.length) {
+        const expected = el('select', { ariaLabel: 'Field to map' }, ...drifted.map(([key, field]) =>
+          el('option', { value: key, textContent: field.expected.label || key })))
+        const live = el('select', { ariaLabel: 'Captured field' }, ...candidates.map((field) =>
+          el('option', { value: String(field.number), textContent: `#${field.number} ${field.label || field.id || field.type}` })))
+        const map = el('button', { textContent: 'Save operator mapping', disabled: !candidates.length })
+        map.onclick = act(async () => showTrace(await api(tracePath, 'POST', {
+          traceId: meta.id, operation: 'map', key: expected.value, number: Number(live.value)
+        })))
+        trace.append(el('div', { className: 'row' }, expected, live, map))
+      }
+      const promote = el('button', { textContent: 'Request template promotion',
+        disabled: meta.promoted || meta.promotionRequested || !!drifted.length || !Object.keys(fields).length })
+      promote.onclick = act(async () => showTrace(await api(tracePath, 'POST', { traceId: meta.id, operation: 'promote' })))
+      trace.append(promote)
+    }
+    const reviewTrace = el('button', { textContent: 'Trace review' })
+    reviewTrace.onclick = act(async () => showTrace(await api(tracePath)))
+    panel.append(reviewTrace, trace)
     for (const [index, copy] of (task.pageCopies ?? []).entries()) {
       panel.append(el('details', {},
         el('summary', { textContent: `Saved page copy ${index + 1}${copy.truncated ? ' (truncated)' : ''}` }),

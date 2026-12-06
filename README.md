@@ -42,6 +42,12 @@ Open the workstation at http://127.0.0.1:3000. The Windows launcher starts insta
 
 The queue prepares one application at a time. After preparation, the Chrome tab stays open and the queue advances. Use **Open prepared form** in the task list to return to that tab. Submit on the employer page. The workstation records a visible confirmation when it recognizes it, and the funnel supports manual confirmation if the employer uses a different message.
 
+### Application traces
+
+The workstation records new application runs through Chrome CDP under `traces/<host>/<trace-id>/`. It records field events, navigation, manual submission, and intervention or failure markers. Values are redacted, and the workspace ignores the trace folder in Git. HTML snapshots preserve the form structure and omit scripts, inline styles, active URLs, control values, and selected file names. Authentication and confirmation snapshots retain structure only.
+
+Open **Trace review** in the task panel to map a drifted field against a live control of the same type. The workstation saves that mapping as tier 1. Choose **Request template promotion** while the live form and its mappings can still be verified. The trace becomes reusable only after submission is confirmed. A promoted template has field mappings and descriptors. The application still uses the current profile and requires manual submission.
+
 If a CAPTCHA, login, or verification screen appears during preparation, its tab stays open for you while the queue advances. Mouse movement in the active application tab also hands that tab back to you. Use **Continue** on that task when you're ready to resume. A verification email still waiting after `EMAIL_VERIFICATION_WAIT_MS` (default 90000) prompts you to check spam, the address, or the resend option. The workstation prepares at most `APPLICATIONS_PER_HOUR` applications per rolling hour (default 5), including retries. Resuming a handoff uses the original slot. `FIELD_DELAY_MS` controls the interval between fills (default 250). Restart the workstation after changing these settings.
 
 Actions are `open`, `fill`, `click`, `type`, `wait`, `screenshot`, and `submit`. A `click` action asks you to perform the action in Chrome. The `submit` action validates the form, leaves the tab open, and sets up confirmation tracking. Task and pacing data are stored under `data/` by default.
