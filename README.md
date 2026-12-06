@@ -48,6 +48,12 @@ The workstation records new application runs through Chrome CDP under `traces/<h
 
 Open **Trace review** in the task panel to map a drifted field against a live control of the same type. The workstation saves that mapping as tier 1. Choose **Request template promotion** while the live form and its mappings can still be verified. The trace becomes reusable only after submission is confirmed. A promoted template has field mappings and descriptors. The application still uses the current profile and requires manual submission.
 
+### Basic app store contract
+
+Run `npm run test:contract` to verify the app-side tools in `workstation-contract.mjs`. The existing funnel owns canonical URL dedupe and records the prior posting when the same URL returns after 180 days. The runner claims its Chrome tab before filling and writes claim and notification records to `data/workstation-contract.json`. It records attached file versions, with copies in `data/contract-files/`. Flag reads use `flags.json` at runtime and log the resolved value. Extension claims remain disabled.
+
+The fixtures currently exercise the store in-process. The Kedster MCP transport and a run of these fixtures against the extension are still required before the extension may claim a tab.
+
 If a CAPTCHA, login, or verification screen appears during preparation, its tab stays open for you while the queue advances. Mouse movement in the active application tab also hands that tab back to you. Use **Continue** on that task when you're ready to resume. A verification email still waiting after `EMAIL_VERIFICATION_WAIT_MS` (default 90000) prompts you to check spam, the address, or the resend option. The workstation prepares at most `APPLICATIONS_PER_HOUR` applications per rolling hour (default 5), including retries. Resuming a handoff uses the original slot. `FIELD_DELAY_MS` controls the interval between fills (default 250). Restart the workstation after changing these settings.
 
 Actions are `open`, `fill`, `click`, `type`, `wait`, `screenshot`, and `submit`. A `click` action asks you to perform the action in Chrome. The `submit` action validates the form, leaves the tab open, and sets up confirmation tracking. Task and pacing data are stored under `data/` by default.

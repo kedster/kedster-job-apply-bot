@@ -2,6 +2,7 @@ import { collectJobs, jobsToCsv } from './collector.mjs'
 import { defaultDiscover } from './discovery.mjs'
 import { ApplicationPacer } from './pacing.mjs'
 import { Recorder } from './recorder.mjs'
+import { WorkstationContract } from './workstation-contract.mjs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, resolve } from 'node:path'
@@ -159,6 +160,13 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     stop: (taskId) => runner.stop(taskId)
   })
   await funnel.load()
+  const contract = new WorkstationContract({
+    funnel, recorder,
+    file: dataFile && resolve(dirname(dataFile), 'workstation-contract.json'),
+    flagFile: resolve('flags.json'),
+    onFlagRead: ({ host, name, value }) => runner.log(`Flag ${name} on ${host} resolved to ${value}.`, 'info', null)
+  })
+  runner.contract = contract
   const discoveryPages = (task) => {
     const job = funnel.list().find((job) => job.taskId === task.id || (!job.taskId && job.url === task.url))
     return job?.reviewPages?.length ? job.reviewPages : job?.discovery?.pages
@@ -191,9 +199,9 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
       if (path === '/api/funnel/collect') {
         const body = await readBody(request)
         const jobs = await collect(assertHttpUrl(body.url), { userDataDir: chromeProfile, maxJobs: body.maxJobs })
-        return send(response, 201, { collected: jobs.length, ...(await funnel.importCsv(jobsToCsv(jobs))) })
+        return send(response, 201, { collected: jobs.length, ...(await funnel.importCsv(jobsToCsv(jobs), { source: 'collector' })) })
       }
-      if (path === '/api/funnel/jobs') return send(response, 201, await funnel.create(await readBody(request)))
+      if (path === '/api/funnel/jobs') return send(response, 201, await contract.call('job.create', await readBody(request), { review: true }))
       if (path === '/api/funnel/delete') {
         const { ids } = await readBody(request)
         if (!Array.isArray(ids)) throw Object.assign(new Error('ids must be an array.'), { status: 400 })
@@ -209,7 +217,7 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     const match = path.match(/^\/api\/funnel\/jobs\/([0-9a-f-]{36})(?:\/([a-z]+))?$/)
     if (!match) return send(response, 404, { error: 'Not found.' })
     const [, id, verb] = match
-    if (!verb && method === 'GET') return send(response, 200, funnel.get(id))
+    if (!verb && method === 'GET') return send(response, 200, await contract.call('job.get', { id }))
     if (!verb && method === 'PATCH') return send(response, 200, await funnel.update(id, await readBody(request)))
     if (!verb && method === 'DELETE') {
       await funnel.remove(id)
@@ -425,7 +433,7 @@ export async function createApp({ dataFile, profilePath, draft, launch, checkLin
     server.closeAllConnections?.()
     await new Promise((done) => server.close(done))
   }
-  return { server, store, runner, funnel, close }
+  return { server, store, runner, funnel, contract, close }
 }
 
 async function main() {

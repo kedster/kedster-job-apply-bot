@@ -164,7 +164,7 @@ export async function assistFill(page, profile, profilePath, planner = planField
         const path = resolve(dirname(profilePath), value)
         await access(path)
         await element.uploadFile(path)
-        onField('Attached file', mapping.key)
+        await onField('Attached file', mapping.key, { path, profileKey: mapping.key })
       } else {
         const populated = await typeText(page, element, value, signal)
         onField(populated ? 'Typed and verified field' : 'Field did not retain typed value', mapping.key)

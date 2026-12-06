@@ -463,6 +463,12 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   assert.equal(run.status, 202)
   await until(async () => (await Promise.all(ready.map(stageOf))).every((stage) => stage === 'Needs Review'), 60_000)
   assert.equal(submissions.length, 0)
+  await app.runner.looping
+  const records = await app.contract.snapshot()
+  assert.equal(records.claims.filter((claim) => claim.status === 'active').length, 3)
+  assert.equal(records.claims.filter((claim) => claim.status === 'released').length, 3)
+  assert.equal(records.notifications.filter((notice) => notice.kind === 'prepared').length, 3)
+  assert.equal(app.funnel.get(ok.id).files_used[0].kind, 'resume')
   const tabs = await app.runner.browser.pages()
   const okTab = tabs.find((page) => page.url() === ok.url)
   assert.equal(tabs.filter((page) => page.url() === ok.url).length, 1)

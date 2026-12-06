@@ -75,6 +75,7 @@ export function parseJobsCsv(text) {
 }
 
 const TRACKING_PARAM = /^(utm_.*|gh_src|ref|fbclid|gclid|source|src)$/i
+const DEDUPE_WINDOW_MS = 180 * 86_400_000
 
 /** Stable key for duplicate detection. */
 export function urlKey(value) {
@@ -246,7 +247,7 @@ export class Funnel extends EventEmitter {
         this.dirty = false
         await mkdir(dirname(this.file), { recursive: true })
         const temp = `${this.file}.tmp`
-        await writeFile(temp, JSON.stringify({ jobs: this.jobs, answers: this.answers }, null, 2))
+        await writeFile(temp, JSON.stringify({ schema: 1, jobs: this.jobs, answers: this.answers }, null, 2))
         await rename(temp, this.file)
       }
     } finally {
@@ -288,10 +289,17 @@ export class Funnel extends EventEmitter {
   #existingKeys(excludeId) {
     const keys = new Map()
     const linked = new Set(this.jobs.map((job) => job.taskId))
-    for (const task of this.tasks.list()) {
-      if (!linked.has(task.id)) keys.set(urlKey(task.url), { id: task.id, source: 'task' })
+    const since = Date.now() - DEDUPE_WINDOW_MS
+    const recent = (record) => {
+      const created = Date.parse(record.createdAt)
+      return !Number.isFinite(created) || created >= since
     }
-    for (const job of this.jobs) if (job.id !== excludeId) keys.set(urlKey(job.url), { id: job.id, source: 'funnel' })
+    for (const task of this.tasks.list()) {
+      if (!linked.has(task.id) && recent(task)) keys.set(urlKey(task.url), { id: task.id, source: 'task' })
+    }
+    for (const job of this.jobs) {
+      if (job.id !== excludeId && recent(job)) keys.set(urlKey(job.url), { id: job.id, source: 'funnel' })
+    }
     return keys
   }
 
@@ -362,10 +370,16 @@ export class Funnel extends EventEmitter {
   /** Add one job. Reviews it in the background unless review is false. */
   async create(input = {}, { review = true, link = null } = {}) {
     const fields = this.#clean(input, true)
-    if (this.#existingKeys().has(urlKey(fields.url))) throw fail(409, 'This posting is already in the funnel or task list.')
+    const source = input.source ?? 'url'
+    if (!['url', 'bookmark', 'csv', 'collector', 'email', 'linkedin'].includes(source)) throw fail(400, 'Unsupported job source.')
+    const key = urlKey(fields.url)
+    if (this.#existingKeys().has(key)) throw fail(409, 'This posting is already in the funnel or task list.')
+    const prior = this.jobs.findLast((job) => urlKey(job.url) === key)
     const now = new Date().toISOString()
     const job = {
-      id: randomUUID(), company: '', title: '', location: '', notes: '', successSelector: '', ...fields,
+      schema: 1, id: randomUUID(), source, external_ids: [], prior_job_id: prior?.id ?? null, files_used: [],
+      dedupe: { schema: 1, key, windowDays: 180 },
+      company: '', title: '', location: '', notes: '', successSelector: '', ...fields,
       stage: 'Imported', reason: null, link, discovery: null, answers: {}, missing: [],
       taskId: null, attempted: false, createdAt: now, updatedAt: now
     }
@@ -374,6 +388,13 @@ export class Funnel extends EventEmitter {
     await this.save()
     if (review) this.#schedule(this.review(job.id, { fresh: false }))
     return job
+  }
+
+  async recordFile(id, file) {
+    const job = this.get(id)
+    job.files_used ??= []
+    job.files_used.push({ schema: 1, id: file.id, kind: file.kind, version: file.version })
+    await this.save()
   }
 
   /** Preview a CSV without importing anything. */
@@ -392,7 +413,7 @@ export class Funnel extends EventEmitter {
   }
 
   /** Import every valid row (optionally only the listed row numbers); other rows are reported. */
-  async importCsv(csv, { rows: only } = {}) {
+  async importCsv(csv, { rows: only, source = 'csv' } = {}) {
     const { rows, summary } = await this.preview(csv, { cachedOnly: Boolean(this.browserReview) })
     const imported = []
     const skipped = []
@@ -405,7 +426,7 @@ export class Funnel extends EventEmitter {
       if (reason) { skipped.push({ row: row.row, url: row.url, reason }); continue }
       try {
         const link = row.link && { ...row.link, checkedAt: new Date().toISOString() }
-        imported.push(await this.create(row, { link }))
+        imported.push(await this.create({ ...row, source }, { link }))
       } catch (error) {
         skipped.push({ row: row.row, url: row.url, reason: error.message })
       }
@@ -434,7 +455,10 @@ export class Funnel extends EventEmitter {
     Object.assign(job, fields, { updatedAt: new Date().toISOString() })
     if (urlChanged) {
       if (job.taskId) await this.tasks.remove(job.taskId).catch(() => {})
-      Object.assign(job, { taskId: null, discovery: null, link: null, missing: [], stage: 'Imported', reason: null })
+      const key = urlKey(job.url)
+      const prior = this.jobs.findLast((candidate) => candidate.id !== id && urlKey(candidate.url) === key)
+      Object.assign(job, { taskId: null, discovery: null, link: null, missing: [], stage: 'Imported', reason: null,
+        dedupe: { schema: 1, key, windowDays: 180 }, prior_job_id: prior?.id ?? null, external_ids: [], files_used: [] })
       this.emit('change', job)
       await this.save()
       this.#schedule(this.review(id, { fresh: true }))
@@ -538,6 +562,13 @@ export class Funnel extends EventEmitter {
     await this.recheck(id)
     if (reusable) for (const other of this.jobs) if (other !== job) await this.recheck(other.id)
     return job
+  }
+
+  async answerValue(id, key) {
+    const job = this.get(id)
+    const profile = this.#profileForJob(job, await this.#profile())
+    const question = job.discovery?.questions.find((entry) => entry.key === key) ?? { key }
+    return resolveAnswer(job, question, profile, this.answers)
   }
 
   async #actions(job, profile) {

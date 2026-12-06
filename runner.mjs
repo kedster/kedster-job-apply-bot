@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
-import { resolve } from 'node:path'
+import { basename, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { connectChrome, releaseChrome } from './chrome.mjs'
@@ -462,14 +462,30 @@ export class Runner extends EventEmitter {
     })
     this.log(`Starting "${task.title}"`)
     let stage = 'startup'
+    let claim
     try {
-      if (!handoff) await this.recorder?.start(task)
+      if (!handoff && this.recorder) {
+        if (this.contract) await this.contract.call('trace.open', {}, { task })
+        else await this.recorder.start(task)
+      }
       await this.#ensureBrowser()
       if (this.page && this.page !== handoff?.page && !this.page.isClosed() &&
           !this.preparedPages.has(this.page) && ![...this.parked.values()].some((parked) => parked.page === this.page)) await this.page.close()
       this.pageTaskId = null
       this.page = handoff?.page ?? this.takeTab(task) ?? await this.browser.newPage()
       this.pageTaskId = task.id
+      if (this.contract) {
+        const session = await this.page.createCDPSession()
+        let tabId
+        try {
+          const { targetInfo } = await session.send('Target.getTargetInfo')
+          tabId = targetInfo.targetId
+        } finally {
+          await session.detach()
+        }
+        const jobId = this.contract.funnel.list().find((job) => job.taskId === task.id)?.id ?? task.id
+        claim = await this.contract.call('claim.acquire', { tabId, jobId, host: new URL(task.url).hostname, writer: 'basic' })
+      }
       if (!handoff) {
         const page = this.page
         await this.recorder?.attach(task, page)
@@ -551,6 +567,7 @@ export class Runner extends EventEmitter {
         await this.recorder?.outcome(task.id, 'blocked')
         await this.store.setStatus(task, 'failed', { error: error.message })
         this.log(`Failed: ${error.message}`, 'error')
+        await this.#notify(task, 'failed', 'An application task failed. See its activity log.')
         if (this.reportFailure) {
           try {
             await this.reportFailure(stage)
@@ -561,6 +578,11 @@ export class Runner extends EventEmitter {
         }
       }
     } finally {
+      if (claim) {
+        await this.contract.call('claim.release', { tabId: claim.tabId, token: claim.token }).catch(() => {
+          this.log('The tab claim could not be released. It will expire automatically.', 'warn')
+        })
+      }
       delete task.cancelRequested
       this.current = null
       // Keep the final page open for review; stop streaming only if nothing else is queued.
@@ -599,9 +621,17 @@ export class Runner extends EventEmitter {
         const profile = JSON.parse(await readFile(this.profilePath, 'utf8'))
         if (action.values) profile.values = { ...profile.values, ...action.values }
         if (!fields && !this.aiAssist) throw new Error('This URL has no preset; give the fill action a fields array or enable AI_ASSIST.')
-        const onField = (message, field) => {
+        const onField = async (message, field, attachment) => {
           this.log(`${message} (${field}).`)
-          if (message === 'Attached file') this.recorder?.record(task.id, { event: 'file', selector: field, value: '[REDACTED]' }, 'profile')
+          if (!attachment) return
+          await this.recorder?.record(task.id, { event: 'file', selector: field, value: '[REDACTED]' }, 'profile')
+          if (!this.contract) return
+          const job = this.contract.funnel.list().find((candidate) => candidate.taskId === task.id)
+          const kind = /resume/i.test(attachment.profileKey ?? '') ? 'resume' :
+            /cover/i.test(attachment.profileKey ?? '') ? 'cover_letter' : 'attachment'
+          const file = await this.contract.call('file.put', { jobId: job?.id ?? task.id, kind, name: basename(attachment.path) },
+            { sourcePath: attachment.path })
+          if (job) await this.contract.funnel.recordFile(job.id, file)
         }
         const context = fields && await this.captureFillContext(task.id)
         const plan = fields && await this.recorder?.plan(task, context.currentPage, fields)
@@ -705,7 +735,16 @@ export class Runner extends EventEmitter {
     await this.recorder?.outcome(task.id, 'blocked', true)
     this.log(message, 'warn', task.id)
     await this.store.setStatus(task, 'awaiting_approval', { attention: message })
+    await this.#notify(task, kind, 'An application tab needs operator review.')
     await this.capturePage(task.id).catch(() => {})
+  }
+
+  async #notify(task, kind, message) {
+    if (!this.contract) return
+    const jobId = this.contract.funnel.list().find((job) => job.taskId === task.id)?.id ?? task.id
+    await this.contract.call('notify', { jobId, kind, message }).catch(() => {
+      this.log('The application notification could not be saved.', 'warn', task.id)
+    })
   }
 
   async #prepareForManualSubmission(task, action) {
@@ -721,6 +760,7 @@ export class Runner extends EventEmitter {
     }
     task.prepared = true
     await this.recorder?.outcome(task.id, 'blocked', true)
+    await this.#notify(task, 'prepared', 'Review and submit the prepared form in Chrome.')
     this.log('Prepared for manual submission. Review and submit in Chrome. The tab will stay open.')
     this.#watchSubmission(task, action, this.page)
   }

@@ -125,11 +125,16 @@ export class Recorder {
     Object.assign(this, { root, onError, runs: new Map() })
   }
 
+  current(taskId) {
+    const meta = this.runs.get(taskId)?.meta
+    return meta ? { ...meta } : null
+  }
+
   async start(task) {
     const host = cleanHost(task.url)
     const id = randomUUID()
     const dir = join(this.root, host, id)
-    const meta = { id, taskId: task.id, host: new URL(task.url).hostname, startedAt: new Date().toISOString(),
+    const meta = { schema: 1, id, taskId: task.id, host: new URL(task.url).hostname, startedAt: new Date().toISOString(),
       active: true, outcome: 'abandoned', promoted: false }
     const run = { dir, meta, page: null, fieldPlan: {}, candidates: [], index: 0, snapshots: 0, tail: Promise.resolve() }
     this.runs.set(task.id, run)
@@ -179,7 +184,7 @@ export class Recorder {
     const run = this.runs.get(taskId)
     if (!run || !events.has(payload?.event)) return
     const entry = {
-      index: ++run.index, timestamp: new Date().toISOString(), event: payload.event,
+      schema: 1, index: ++run.index, timestamp: new Date().toISOString(), event: payload.event,
       selector: safeText(payload.selector, 2000), label: safeText(payload.label), type: safeText(payload.type, 80),
       frame: safeText(payload.frame, 80) ?? 'main',
       shadowPath: Array.isArray(payload.shadowPath) ? payload.shadowPath.slice(0, 16).map((part) => safeText(part, 1000)) : [],
@@ -188,7 +193,7 @@ export class Recorder {
         (source === 'operator' && ['input', 'change', 'select', 'file'].includes(payload.event) ? 'operator' : null),
       ...(payload.event === 'drift' ? { reason: safeText(payload.reason) } : {})
     }
-    return this.write(run, () => appendFile(join(run.dir, 'steps.jsonl'), JSON.stringify(entry) + '\n'))
+    return this.write(run, () => appendFile(join(run.dir, 'steps.jsonl'), JSON.stringify(entry) + '\n')).then(() => entry)
   }
 
   source(taskId, value) {
@@ -232,7 +237,7 @@ export class Recorder {
   }
 
   savePlan(run) {
-    const contents = JSON.stringify({ fields: run.fieldPlan, candidates: run.candidates }, null, 2)
+    const contents = JSON.stringify({ schema: 1, fields: run.fieldPlan, candidates: run.candidates }, null, 2)
     return this.write(run, () => replaceFile(join(run.dir, 'resolved.json'), contents))
   }
 

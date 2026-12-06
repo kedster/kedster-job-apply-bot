@@ -40,6 +40,7 @@
 - Browser-first review in `runner.mjs`, `server.mjs`, `discovery.mjs`, `funnel.mjs`, and `public/index.html` uses the user's existing Chrome session, keeps one visible review tab per inspected job, stores blocked-page captures, and defers a site after HTTP 429. `funnel.test.mjs` verifies the retained tab and retry window, and `README.md` explains the new control.
 - Feedback priority in `feedback.mjs`, `master.mjs`, `runner.mjs`, `server.mjs`, `assist.mjs`, `apply.mjs`, and `public/index.html` puts applicant flags first in agent context, retains resolved flags for rechecks, and surfaces them during final review. `tasks.test.mjs` verifies the master and fill handoffs.
 - CDP recording in `recorder.mjs`, tiered resolution in `resolver.mjs`, and Trace review in `runner.mjs`, `server.mjs`, and `public/index.html` capture application events and redacted snapshots, support explicit template promotion, and send drifted mappings back to the operator. `page-inventory.mjs`, `assist.mjs`, and `browser-fields.mjs` supply field descriptors for the configured and AI-assisted paths. `.gitignore`, `README.md`, and `tasks.test.mjs` cover local trace storage, usage, and verification.
+- Store contract work in `workstation-contract.mjs`, `contract.test.mjs`, `package.json`, and `flags.json` adds the app-side tool fixtures and defaults. `funnel.mjs`, `funnel.test.mjs`, `runner.mjs`, `server.mjs`, `apply.mjs`, `assist.mjs`, and `recorder.mjs` wire dedupe, claims, notifications, file records, and traces into the basic path. `README.md` and `TODO.md` record the remaining transport and migration work. All 48 tests passed.
 
 ## Parallel-track rules
 
@@ -86,6 +87,13 @@ may claim.
 Build the contract tests first: one fixture per tool, run against the
 store, run by both apps.
 ```
+
+### Basic app implementation
+
+- [x] App-side fixtures cover all 15 v1 tool names. Run `npm run test:contract`.
+- [x] The basic runner records tab claims, drawer notifications, attachments, and versioned traces. The funnel owns the canonical URL guard and the 180-day window.
+- [ ] Run the shared contract through Kedster MCP and the extension. Extension claims stay disabled until both clients pass.
+- [ ] Finish the record migration and any reserved shapes outside the fixture coverage. Keep existing history intact.
 
 ## Feature inventory
 
