@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { defaultCheckLink, defaultDiscover } from './discovery.mjs'
+import { copyPageText } from './page-inventory.mjs'
 import { assertHttpUrl } from './tasks.mjs'
 
 export const STAGES = ['Imported', 'In Review', 'Needs Information', 'Ready', 'Queued', 'In Progress', 'Submitted', 'Failed', 'Needs Review']
@@ -468,6 +469,8 @@ export class Funnel extends EventEmitter {
       const found = await this.discover(job.url)
       if (!current()) return job
       job.discovery = found
+      const linked = job.taskId && this.tasks.list().find((task) => task.id === job.taskId && task.url === job.url)
+      if (linked && found.pages?.length) await this.tasks.update(linked.id, {}, found.pages.map(copyPageText))
       for (const name of ['company', 'title', 'location']) if (!job[name] && found[name] !== 'unknown') job[name] = found[name]
       await this.#evaluate(job)
     } catch (error) {
@@ -487,6 +490,9 @@ export class Funnel extends EventEmitter {
   async #evaluate(job) {
     const profile = this.#profileForJob(job, await this.#profile())
     job.missing = await this.#missing(job, profile)
+    if (job.discovery.pages?.some((page) => page.truncated)) {
+      return this.#set(job, 'Needs Review', 'The browser capture was incomplete. Check the application before running.')
+    }
     if (!job.discovery.questions.length) {
       return this.#set(job, 'Needs Review', 'No application form was found at this URL. The posting may link to an external form.')
     }
@@ -542,7 +548,10 @@ export class Funnel extends EventEmitter {
       fields.push({ selector: question.selector, profileKey, kind: question.type === 'file' ? 'file' : 'text', optional: true })
     }
     const submit = { type: 'submit', ...(job.successSelector ? { successSelector: job.successSelector } : {}) }
-    return [{ type: 'open' }, { type: 'fill', fields, ...(Object.keys(values).length ? { values } : {}) }, { type: 'screenshot' }, submit]
+    const applicationUrl = job.discovery.applicationUrl
+    const open = applicationUrl && new URL(applicationUrl).origin === new URL(job.url).origin
+      ? { type: 'open', url: applicationUrl } : { type: 'open' }
+    return [open, { type: 'fill', fields, ...(Object.keys(values).length ? { values } : {}) }, { type: 'screenshot' }, submit]
   }
 
   /** Queue jobs through the shared TaskStore/Runner. All-or-nothing validation. */
@@ -568,11 +577,11 @@ export class Funnel extends EventEmitter {
     const title = (job) => [job.company, job.title].filter(Boolean).join(' / ') || undefined
     const created = await this.tasks.createBatch(await Promise.all(fresh.map(async (job) => ({
       url: job.url, title: title(job), actions: await this.#actions(job, profiles.get(job.id)), autoQueue: true
-    }))))
+    }))), fresh.map((job) => job.discovery.pages?.map(copyPageText)))
     created.forEach((task, index) => { fresh[index].taskId = task.id })
     for (const [job, task] of reused) {
       Object.assign(task, { submitAttempted: false, confirmed: false })
-      await this.tasks.update(task.id, { url: job.url, actions: await this.#actions(job, profiles.get(job.id)) })
+      await this.tasks.update(task.id, { url: job.url, actions: await this.#actions(job, profiles.get(job.id)) }, job.discovery.pages?.map(copyPageText))
       await this.tasks.enqueue(task.id)
     }
     for (const job of jobs) {
@@ -605,7 +614,7 @@ export class Funnel extends EventEmitter {
       if (job.stage === 'Submitted') blocked.push({ id: job.id, stage: job.stage, reason: 'Already submitted; it will not be submitted again.' })
       else if (job.stage === 'Failed' && !job.attempted) continue
       else if (job.stage === 'Needs Review' && job.taskId) {
-        if (job.attempted && !confirmNotSubmitted) blocked.push({ id: job.id, stage: job.stage, reason: 'Submission may already have occurred. Check the employer confirmation, then mark it submitted or confirm it was not submitted.' })
+        if (!confirmNotSubmitted) blocked.push({ id: job.id, stage: job.stage, reason: 'Check the employer confirmation, then mark it submitted or confirm it was not submitted.' })
       } else blocked.push({ id: job.id, stage: job.stage, reason: 'Only failed jobs can be retried.' })
     }
     if (blocked.length) throw fail(409, `${blocked.length} selected job(s) cannot be retried.`, { blocked })
@@ -641,10 +650,12 @@ export class Funnel extends EventEmitter {
     switch (task.status) {
       case 'queued': stage = 'Queued'; break
       case 'running': stage = 'In Progress'; break
-      case 'awaiting_approval': stage = 'In Progress'; reason = 'Waiting for your approval to submit.'; break
+      case 'awaiting_approval': stage = 'In Progress'; reason = task.attention ?? 'Waiting for you to continue in Chrome.'; break
       case 'done':
         if (task.confirmed) stage = 'Submitted'
-        else { stage = 'Needs Review'; reason = 'The form was submitted but no confirmation was detected. Check the employer confirmation before retrying.' }
+        else { stage = 'Needs Review'; reason = task.attention ?? (task.prepared
+          ? 'Prepared for manual submission. Review and submit in Chrome.'
+          : 'Check the outcome in Chrome before retrying.') }
         break
       case 'failed':
         if (job.attempted) { stage = 'Needs Review'; reason = `Submission may already have occurred. ${task.error ?? ''}`.trim() }

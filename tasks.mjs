@@ -9,9 +9,9 @@ export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 
 
 export function assertCorrectionEligible(task) {
   const types = task.actions.map((action) => action.type).join(',')
-  if (task.status !== 'failed' || task.submitAttempted ||
+  if ((!task.prepared && task.status !== 'failed') || (task.prepared && task.status !== 'done') || task.submitAttempted ||
       !['open,fill,submit', 'open,fill,screenshot,submit'].includes(types) ||
-      task.actions.at(-1).status !== 'failed' ||
+      (!task.prepared && task.actions.at(-1).status !== 'failed') ||
       task.actions[1].fields?.some((field) => field?.question)) {
     throw Object.assign(new Error('This task cannot be safely rerun with a correction. Review it manually.'), { status: 409 })
   }
@@ -70,7 +70,7 @@ export function normalizeAction(raw) {
   return action
 }
 
-/** Default action row for a URL: open, fill, then submit pending approval. */
+/** Default action row for a URL, including confirmation tracking for Greenhouse. */
 export function defaultActions(url) {
   const actions = [{ type: 'open' }, { type: 'fill' }, { type: 'screenshot' }]
   if (parseGreenhouse(url)) actions.push({ type: 'submit' })
@@ -101,7 +101,7 @@ export class TaskStore extends EventEmitter {
           task.error = 'Interrupted after submit was attempted. Check the employer confirmation before retrying.'
         } else {
           task.status = 'queued'
-          for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
+          for (const action of task.actions) action.status = 'pending'
         }
       }
     }
@@ -134,7 +134,7 @@ export class TaskStore extends EventEmitter {
     return task
   }
 
-  #build({ url, title, actions, autoQueue = false } = {}) {
+  #build({ url, title, actions, autoQueue = false } = {}, pageCopies) {
     const safeUrl = assertHttpUrl(url)
     const rawActions = actions ?? defaultActions(safeUrl)
     if (!Array.isArray(rawActions) || rawActions.length > 50) throw new Error('actions must be an array of up to 50 items.')
@@ -151,6 +151,7 @@ export class TaskStore extends EventEmitter {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     }
+    if (pageCopies?.length) task.pageCopies = pageCopies
     return task
   }
 
@@ -162,21 +163,30 @@ export class TaskStore extends EventEmitter {
   }
 
   /** Create many tasks with one save; validates everything before adding any. */
-  async createBatch(inputs) {
-    const created = inputs.map((input) => this.#build(input))
+  async createBatch(inputs, pageCopies = []) {
+    const created = inputs.map((input, index) => this.#build(input, pageCopies[index]))
     this.tasks.push(...created)
     for (const task of created) this.emit('change', task)
     await this.save()
     return created
   }
 
-  async update(id, patch) {
+  async update(id, patch, pageCopies) {
     const task = this.get(id)
     if (task.status === 'running' || task.status === 'awaiting_approval') {
       throw Object.assign(new Error('Stop the task before editing it.'), { status: 409 })
     }
     if (patch.title !== undefined) task.title = text(patch.title, 'title', 200)
-    if (patch.url !== undefined) task.url = assertHttpUrl(patch.url)
+    if (patch.url !== undefined) {
+      const url = assertHttpUrl(patch.url)
+      if (task.url !== url) delete task.pageCopies
+      task.url = url
+    }
+    if (pageCopies?.length) {
+      const previous = task.pageCopies ?? []
+      const seen = new Set(previous.map((copy) => JSON.stringify(copy)))
+      task.pageCopies = [...previous, ...pageCopies.filter((copy) => !seen.has(JSON.stringify(copy)))]
+    }
     if (patch.actions !== undefined) {
       if (!Array.isArray(patch.actions) || patch.actions.length > 50) throw new Error('actions must be an array of up to 50 items.')
       task.actions = patch.actions.map(normalizeAction)
@@ -203,10 +213,7 @@ export class TaskStore extends EventEmitter {
     const task = this.get(id)
     if (task.status === 'running' || task.status === 'awaiting_approval') return task
     if (task.submitAttempted) throw Object.assign(new Error('Submission may already have occurred. Verify its outcome before retrying.'), { status: 409 })
-    for (const action of task.actions) if (action.status !== 'done') action.status = 'pending'
-    if (task.actions.every((action) => action.status === 'done')) {
-      for (const action of task.actions) action.status = 'pending'
-    }
+    for (const action of task.actions) { action.status = 'pending'; delete action.error }
     task.status = 'queued'
     task.error = null
     task.updatedAt = new Date().toISOString()

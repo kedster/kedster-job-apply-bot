@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
-import { clickSubmit, draftAnswer, fillApplication } from './apply.mjs'
+import { draftAnswer, fillApplication } from './apply.mjs'
 import { greenhouseFields, parseGreenhouse } from './greenhouse.mjs'
 
 test('drafting uses its model override and falls back to the shared model', async (t) => {
@@ -93,6 +93,6 @@ test('Puppeteer completes a sample application and submits after review', async 
   assert.equal(await page.$eval('#experience', (input) => input.value), profile.draftingFacts)
   assert.equal(await page.$eval('#salary', (input) => input.value), '')
   assert.equal(new URL(page.url()).pathname, '/')
-  await clickSubmit(page, job)
+  await page.click(job.submitSelector)
   await page.waitForSelector('#confirmation')
 })

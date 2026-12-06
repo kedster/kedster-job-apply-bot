@@ -90,10 +90,10 @@
   <div id="stage">
     <span id="empty">Add a task and run it to watch the browser here.</span>
     <img id="screen" alt="Live browser view" hidden>
-    <div id="approval" role="alertdialog" aria-label="Approve submission">
-      <span>Review the form, then decide whether to submit.</span>
-      <button class="primary" id="approve">Approve submit</button>
-      <button class="danger" id="reject">Reject</button>
+    <div id="approval" role="alertdialog" aria-label="Chrome needs your attention">
+      <span id="attention-message"></span>
+      <button class="primary" id="approve">Continue</button>
+      <button class="danger" id="reject">Stop</button>
     </div>
   </div>
   <div id="panel" role="log" aria-label="Panel"></div>
@@ -176,8 +176,26 @@ function renderTasks() {
     for (const a of task.actions) chips.append(el('span', { className: 'chip ' + a.status, textContent: a.type, title: a.error || a.status }))
     li.append(chips)
     if (task.error) li.append(el('div', { className: 'url', style: 'color:var(--err)', textContent: task.error }))
+    if (task.attention) li.append(el('div', { role: 'alert', textContent: task.attention }))
     if (task.pending?.length) li.append(el('div', { className: 'url', textContent: 'Review: ' + task.pending.join(', ') }))
     const row = el('div', { className: 'row' }, el('span', { className: 'badge ' + task.status, textContent: task.status.replace('_', ' ') }))
+    if (task.prepared || task.status === 'awaiting_approval') {
+      const focus = el('button', { textContent: task.status === 'awaiting_approval' ? 'Open Chrome tab'
+        : task.confirmed ? 'Open confirmation' : 'Open prepared form' })
+      focus.onclick = (event) => {
+        event.stopPropagation()
+        act(() => api(`/api/tasks/${task.id}/focus`, 'POST'))()
+      }
+      row.append(focus)
+    }
+    if (task.status === 'awaiting_approval') {
+      const next = el('button', { textContent: 'Continue' })
+      next.onclick = (event) => {
+        event.stopPropagation()
+        act(() => api(`/api/tasks/${task.id}/approve`, 'POST'))()
+      }
+      row.append(next)
+    }
     const run = el('button', { textContent: 'Queue', disabled: busy || task.status === 'queued' })
     run.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}/queue`, 'POST'))() }
     const stop = el('button', { textContent: 'Stop', disabled: !busy && task.status !== 'queued' })
@@ -186,8 +204,9 @@ function renderTasks() {
     del.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}`, 'DELETE'))() }
     row.append(run, stop, del); li.append(row); list.append(li)
   }
-  const waiting = tasks.some((t) => t.status === 'awaiting_approval')
-  $('approval').classList.toggle('show', waiting)
+  const waiting = tasks.find((t) => t.status === 'awaiting_approval')
+  $('approval').classList.toggle('show', Boolean(waiting))
+  $('attention-message').textContent = waiting?.attention ?? ''
 }
 
 function renderPanel() {
@@ -203,6 +222,11 @@ function renderPanel() {
     const msg = el('span', { className: 'badge' })
     save.onclick = async () => { try { await api(`/api/tasks/${task.id}`, 'PATCH', { actions: JSON.parse(area.value) }); msg.textContent = 'Saved' } catch (e) { msg.textContent = e.message } }
     panel.append(el('div', { textContent: 'Actions run top to bottom: open, fill, click, type, wait, screenshot, submit.' }), area, el('div', { className: 'row' }, save, msg))
+    for (const [index, copy] of (task.pageCopies ?? []).entries()) {
+      panel.append(el('details', {},
+        el('summary', { textContent: `Saved page copy ${index + 1}${copy.truncated ? ' (truncated)' : ''}` }),
+        el('pre', { textContent: copy.text })))
+    }
   } else if (view === 'master') {
     const task = tasks.find((t) => t.id === selected)
     if (!task) { panel.textContent = 'Select a task to gather context.'; return }
@@ -224,8 +248,9 @@ function renderPanel() {
     validate.onclick = act(() => show(`/api/tasks/${id}/validation`, 'POST'))
     const result = masterResults.get(id)
     panel.append(
-      el('div', { textContent: 'The helper advises only. Page inventories stay local and may contain private page text; they are not sent to AI.' }),
+      el('div', { textContent: 'Ask master reviews saved feedback and captured field status before recommending a next step.' }),
       el('div', { className: 'row' }, gather, advise, inventory, refresh, validate),
+      ...(result?.question ? [el('p', { textContent: result.question })] : []),
       el('pre', { textContent: result ? JSON.stringify(result, null, 2) : 'No context gathered yet.' })
     )
   } else if (view === 'correction') {
@@ -279,7 +304,7 @@ function renderPanel() {
       if (selected === id && view === 'feedback') renderPanel()
     })
     panel.append(
-      el('div', { textContent: 'The note stays local; only its category is sent to the advisory AI. Unresolved notes stop form actions and block submission approval. They do not automatically fix the bot.' }),
+      el('div', { textContent: 'Ask master sends feedback text and captured field details to the advisory AI. Unresolved notes hand off the form for your review.' }),
       el('div', { className: 'row' }, category, el('label', {}, reuse, ' Also remind me on this site'), save),
       note,
       el('div', { id: 'feedback-message', textContent: feedbackMessage })
@@ -333,13 +358,13 @@ function renderPanel() {
       apply.onclick = act(async () => {
         const result = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'apply', token: field.token, value: input.value, save: reuse.checked })
         trainingSelection = null
-        trainingMessage = result.saved ? 'Correction applied and saved locally for suggested reuse.' : 'Correction applied; no reusable answer saved.'
+        trainingMessage = result.saved ? 'Correction applied and saved for matching fields on future runs.' : 'Correction applied; no reusable answer saved.'
         renderPanel()
         const frame = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'frame' })
         if (selected === id && view === 'training') { showFrame(frame); trainingFrameToken = frame.token }
       })
       const row = el('div', { className: 'row' }, el('span', { textContent: field.label || '(unlabelled field)' }), input,
-        el('label', {}, reuse, ' Save for suggested reuse'), apply)
+        el('label', {}, reuse, ' Reuse on matching fields in future runs'), apply)
       if (field.saved !== undefined) {
         const use = el('button', { textContent: 'Use saved answer' })
         use.onclick = () => { input.value = field.saved }
@@ -356,12 +381,14 @@ function renderPanel() {
       input.focus()
     }
   } else {
-    panel.append(el('div', { textContent: 'Everything in this UI is available over HTTP on this machine. Describe: GET /api. State: GET /api/state. Live view: GET /api/frame.jpg. Events: GET /api/events (SSE). Submit actions always need POST /api/tasks/:id/approve.' }))
+    panel.append(el('div', { textContent: 'API reference is at /api. Use Continue for a sign-in or verification hold. Submit the prepared form in Chrome.' }))
   }
 }
 
 function renderRunner() {
-  $('runner-state').textContent = runner.paused ? 'paused' : runner.running ? 'running' : runner.queued?.length ? 'queued ' + runner.queued.length : 'idle'
+  $('runner-state').textContent = runner.paused ? 'paused'
+    : runner.nextStartAt ? `next start ${new Date(runner.nextStartAt).toLocaleTimeString()}`
+    : runner.running ? 'running' : runner.queued?.length ? 'queued ' + runner.queued.length : 'idle'
   $('address').textContent = runner.url || 'No page'
 }
 
@@ -585,6 +612,29 @@ function renderAdd(body) {
 }
 
 function renderSearch(body) {
+  const url = el('input', { className: 'edit', type: 'url', required: true, placeholder: 'https://my.greenhouse.io/jobs/search?…' })
+  const collect = el('button', { className: 'primary', type: 'submit', textContent: 'Import jobs from URL' })
+  const status = el('div', { className: 'meta', role: 'status' })
+  const urlForm = el('form', { className: 'job' },
+    el('label', { className: 'q' }, el('span', { textContent: 'Job search results URL' }), url),
+    collect, status)
+  urlForm.onsubmit = (event) => {
+    event.preventDefault()
+    fact(async () => {
+      collect.disabled = true
+      status.textContent = 'Collecting search results in Chrome…'
+      try {
+        const result = await fcall('/api/funnel/collect', 'POST', { url: url.value.trim(), maxJobs: 5000 })
+        if (mode === 'find') mode = 'list'
+        await loadFunnel()
+        setMsg(`Found ${result.collected} postings. Imported ${result.imported}. Skipped ${result.skipped.length}.`)
+      } finally {
+        collect.disabled = false
+        status.textContent = ''
+      }
+    })()
+  }
+  body.append(urlForm)
   const form = el('form', { className: 'job' })
   const inputs = {}
   for (const [key, label] of [['boards', 'Greenhouse board names (comma-separated)'], ['titles', 'Job title keywords (comma-separated)'], ['locations', 'Location keywords (comma-separated)']]) {
@@ -680,7 +730,7 @@ const bulk = (path, extra = {}) => fact(async () => {
 $('f-run').onclick = fact(async () => {
   if (!picked.size) throw new Error('Select at least one Ready job.')
   if (picked.size > funnel.maxRun) throw new Error(`You can queue up to ${funnel.maxRun} jobs per run; ${picked.size} are selected.`)
-  if (!confirm(`Queue ${picked.size} job(s)? They run one at a time and each submit still needs your approval.`)) return
+  if (!confirm(`Queue ${picked.size} job(s)? The workstation prepares them one at a time for you to submit in Chrome.`)) return
   await fcall('/api/funnel/run', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
 })
 $('f-review').onclick = bulk('/api/funnel/review')

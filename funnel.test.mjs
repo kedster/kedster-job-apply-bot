@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -77,8 +77,13 @@ test('funnel search reads preferences and adds only a user-selected result', asy
     jobSearch: { boards: ['acme'], titles: ['engineer'], locations: ['remote'], remoteOnly: true },
     resumes: [{ id: 'engineering', label: 'Engineering', path: 'engineering.pdf', titleKeywords: ['engineer'] }]
   }))
+  const filteredUrl = 'https://my.greenhouse.io/jobs/search?query=solutions%20engineer&work_type[]=remote&employment_type[]=full_time&employment_type[]=contract'
   const app = await createApp({
     profilePath, launch,
+    collect: async (url) => {
+      assert.equal(url, filteredUrl)
+      return [{ url: 'https://job-boards.greenhouse.io/acme/jobs/2', title: 'Solutions Engineer' }]
+    },
     searchJobs: (input) => searchGreenhouse(input, { fetchImpl: async () => Response.json({
       jobs: [{ id: 1, title: 'Engineer', location: { name: 'Remote' } }]
     }) }),
@@ -96,7 +101,7 @@ test('funnel search reads preferences and adds only a user-selected result', asy
   await page.click('#f-find')
   await page.waitForSelector('[aria-label="Job title keywords (comma-separated)"]')
   assert.equal(await page.$eval('[aria-label="Job title keywords (comma-separated)"]', (input) => input.value), 'engineer')
-  await page.click('#f-body button[type=submit]')
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Search boards').click())
   await page.waitForFunction(() => [...document.querySelectorAll('#f-body button')].some((button) => button.textContent === 'Add to funnel'))
   assert.equal(app.funnel.list().length, 0)
   await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Add to funnel').click())
@@ -112,6 +117,13 @@ test('funnel search reads preferences and adds only a user-selected result', asy
   await page.select('select[aria-label="Resume"]', 'engineering')
   await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Save changes').click())
   await until(() => app.funnel.list()[0].resumeId === 'engineering')
+  await page.click('#f-find')
+  await page.waitForSelector('#f-body input[type=url]')
+  await page.type('#f-body input[type=url]', filteredUrl)
+  await page.evaluate(() => [...document.querySelectorAll('#f-body button')].find((button) => button.textContent === 'Import jobs from URL').click())
+  await page.waitForFunction(() => document.querySelector('#f-msg')?.textContent.includes('Imported 1'))
+  assert.ok(app.funnel.list().some((job) => job.url.endsWith('/jobs/2')))
+  assert.equal(app.store.list().length, 0)
 })
 
 test('CSV parsing handles quotes, blank lines, and column aliases', () => {
@@ -258,7 +270,7 @@ test('a submit that may have gone through is flagged, never resubmitted, and Sub
   assert.equal(c.stage, 'Failed')
 
   await assert.rejects(funnel.retry([a.id]), /cannot be retried/)
-  await assert.rejects(funnel.retry([b.id]), (error) => error.blocked[0].reason.includes('may already have occurred'))
+  await assert.rejects(funnel.retry([b.id]), (error) => error.blocked[0].reason.includes('Check the employer confirmation'))
   await tasks.setStatus(ta, 'failed') // a stale event must not demote a submitted job
   assert.equal(a.stage, 'Submitted')
   await funnel.resolve(b.id, 'not_submitted')
@@ -283,7 +295,8 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
     if (req.method === 'POST') { submissions.push(path); res.end('<h1>Thank you for applying</h1>'); return }
     if (path === '/job/ok') res.end(form())
     else if (path === '/job/needs') res.end(form(question))
-    else if (path === '/job/needs2') res.end(form(question))
+    else if (path === '/job/needs2') res.end('<h1>Analyst II posting</h1><a href="/job/needs2/apply">Apply now</a>')
+    else if (path === '/job/needs2/apply') res.end(form(`<script>document.currentScript.insertAdjacentHTML('beforebegin', ${JSON.stringify(question)})</script>`))
     else if (path === '/job/closed') { res.statusCode = 410; res.end('gone') }
     else if (path === '/job/login') { res.statusCode = 401; res.end('sign in') }
     else if (path === '/job/flaky') { res.statusCode = 503; res.end('later') }
@@ -353,6 +366,13 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   assert.equal(needs.stage, 'Needs Information')
   assert.deepEqual(needs.missing.map((m) => m.label), ['Are you authorized to work in the US?'])
   assert.equal(jobs['Analyst II'].stage, 'Needs Information')
+  const browserJob = jobs['Analyst II']
+  assert.equal((await call(`/api/funnel/jobs/${browserJob.id}/review`, 'POST')).status, 202)
+  await settle()
+  const reread = (await call(`/api/funnel/jobs/${browserJob.id}`)).body
+  assert.equal(reread.discovery.applicationUrl, `${origin}/job/needs2/apply`)
+  assert.equal(reread.discovery.pages.length, 2)
+  assert.deepEqual(reread.missing.map((field) => field.label), ['Are you authorized to work in the US?'])
   assert.equal(jobs.Private.stage, 'Needs Review')
   assert.match(jobs.Private.reason, /sign-in/)
   assert.equal(jobs.Flaky.stage, 'Needs Review')
@@ -384,41 +404,39 @@ test('funnel flow: preview, import, discovery, answers, queue, approval, and ret
   assert.equal((await call(`/api/funnel/jobs/${fresh.id}`, 'DELETE')).status, 200)
   assert.equal((await call(`/api/funnel/jobs/${fresh.id}`)).status, 404)
 
-  // Queue the three ready jobs; every submit still waits for approval.
+  // Prepare all jobs without waiting or submitting. Fixture clicks represent the user.
   const ready = [ok.id, needs.id, jobs['Analyst II'].id]
   const run = await call('/api/funnel/run', 'POST', { ids: ready })
   assert.equal(run.status, 202)
-  assert.ok(run.body.count >= 1)
-
-  let rejected = false
-  await until(async () => {
-    const waiting = (await call('/api/tasks')).body.find((task) => task.status === 'awaiting_approval')
-    if (waiting) {
-      if (!rejected && waiting.url === ok.url) {
-        rejected = true
-        assert.equal(await app.runner.page.$eval('#resume', (input) => input.files[0].name), 'selected.txt')
-        await call(`/api/tasks/${waiting.id}/reject`, 'POST')
-      } else await call(`/api/tasks/${waiting.id}/approve`, 'POST')
-    }
-    const stages = await Promise.all(ready.map(stageOf))
-    return stages.every((stage) => ['Submitted', 'Failed'].includes(stage))
-  }, 60_000)
-
-  assert.equal(await stageOf(ok.id), 'Failed')
-  assert.equal(await stageOf(needs.id), 'Submitted')
-  assert.equal(await stageOf(jobs['Analyst II'].id), 'Submitted')
-  assert.match((await call(`/api/funnel/jobs/${ok.id}`)).body.reason, /rejected/)
+  await until(async () => (await Promise.all(ready.map(stageOf))).every((stage) => stage === 'Needs Review'), 60_000)
+  assert.equal(submissions.length, 0)
+  const tabs = await app.runner.browser.pages()
+  const okTab = tabs.find((page) => page.url() === ok.url)
+  await okTab.bringToFront()
+  assert.equal(await okTab.$eval('#resume', (input) => input.files[0].name), 'selected.txt')
+  for (const tab of [tabs.find((page) => page.url() === needs.url), tabs.find((page) => page.url().endsWith('/needs2/apply'))]) {
+    await tab.bringToFront()
+    await tab.click('button[type=submit]')
+  }
+  await until(async () => (await stageOf(needs.id)) === 'Submitted' && (await stageOf(jobs['Analyst II'].id)) === 'Submitted')
+  const discoveredTask = (await call('/api/tasks')).body.find((task) => task.url === browserJob.url)
+  const handoff = (await call(`/api/tasks/${discoveredTask.id}/context`)).body
+  assert.deepEqual(handoff.pages.slice(0, 2), reread.discovery.pages)
+  assert.match(discoveredTask.pageCopies[0].text, /Analyst II posting/)
+  assert.match(discoveredTask.pageCopies[1].text, /Are you authorized to work in the US/)
+  await app.store.writeTail
+  const savedTasks = JSON.parse(await readFile(join(dir, 'tasks.json'), 'utf8'))
+  const savedTask = savedTasks.find((task) => task.id === discoveredTask.id)
+  assert.deepEqual(savedTask.pageCopies, discoveredTask.pageCopies)
   assert.equal(submissions.length, 2)
-
-  // Retry only the failed job; completed applications are not resubmitted.
   assert.equal((await call('/api/funnel/retry', 'POST', { ids: [needs.id] })).status, 409)
-  const retried = await call('/api/funnel/retry', 'POST', { ids: [ok.id] })
+  assert.equal((await call('/api/funnel/retry', 'POST', { ids: [ok.id] })).status, 409)
+  const retried = await call('/api/funnel/retry', 'POST', { ids: [ok.id], confirmNotSubmitted: true })
   assert.equal(retried.status, 202, retried.body.error)
-  await until(async () => {
-    const waiting = (await call('/api/tasks')).body.find((task) => task.status === 'awaiting_approval')
-    if (waiting) await call(`/api/tasks/${waiting.id}/approve`, 'POST')
-    return (await stageOf(ok.id)) === 'Submitted'
-  }, 30_000)
+  await until(async () => (await stageOf(ok.id)) === 'Needs Review')
+  await app.runner.page.bringToFront()
+  await app.runner.page.click('button[type=submit]')
+  await until(async () => (await stageOf(ok.id)) === 'Submitted')
   assert.equal(submissions.length, 3)
   assert.equal((await call('/api/funnel')).body.counts.stages.Submitted, 3)
 

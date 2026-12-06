@@ -2,12 +2,16 @@ import { readFile } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import puppeteer from 'puppeteer'
-import { clickSubmit, draftAnswer, fillApplication } from './apply.mjs'
+import { setTimeout as delay } from 'node:timers/promises'
+import { connectChrome, releaseChrome } from './chrome.mjs'
+import { browserGate, GATE_MESSAGES } from './browser-gates.mjs'
+import { ApplicationPacer, fieldPacer } from './pacing.mjs'
+import { draftAnswer, fillApplication } from './apply.mjs'
 import { assistFill, planFields } from './assist.mjs'
 import { greenhouseFields, parseGreenhouse } from './greenhouse.mjs'
-import { inspectPage, PageInventoryStore, summarizeValidation } from './page-inventory.mjs'
+import { copyPageText, inspectPage, PageInventoryStore, summarizeValidation } from './page-inventory.mjs'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
+import { actionSelector, matchesCapturedTarget, typeText } from './browser-fields.mjs'
 
 const LOG_LIMIT = 500
 const CONFIRMATION_TEXT = 'thank you for (applying|your application)|application (has been |was )?(received|submitted)|successfully submitted'
@@ -15,13 +19,24 @@ const correctionLabel = (label) => label.replace(/\s+/g, ' ').trim().toLowerCase
 const canCorrect = (field) => ['field', 'dropdown'].includes(field.kind) && !field.disabled && !field.readOnly &&
   typeof field.label === 'string' && Boolean(field.label.trim()) && !sensitiveCategory(field.label) &&
   (field.tag === 'textarea' || (field.tag === 'input' && ['text', 'search', 'email', 'tel', 'url', 'number'].includes(field.type)))
+const canReplay = (field) => canCorrect(field) || (field.tag === 'select' && field.kind === 'dropdown' &&
+  !field.disabled && !field.readOnly && Boolean(field.label?.trim()) && !sensitiveCategory(field.label))
+
+async function selectAvailableOption(element, value) {
+  const available = await element.evaluate((node, answer) =>
+    [...node.options].some((option) => option.value === answer && !option.disabled && !option.parentElement?.disabled), value)
+  return available && (await element.select(value)).includes(value)
+}
 
 class Cancelled extends Error {
   constructor() { super('Task was stopped.') }
 }
 
-class Rejected extends Error {
-  constructor() { super('Submission was rejected.') }
+class Handoff extends Error {
+  constructor(kind, message) {
+    super(message)
+    this.kind = kind
+  }
 }
 
 /**
@@ -29,16 +44,27 @@ class Rejected extends Error {
  * `log`, `frame`, and `state` events for the workstation view.
  */
 export class Runner extends EventEmitter {
-  constructor(store, { profilePath = 'profile.json', headless = true, chromeArgs = [], draft = draftAnswer, launch, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback } = {}) {
+  constructor(store, { profilePath = 'profile.json', draft = draftAnswer, launch, aiAssist = false, planner = planFields, reportFailure = null, training, inventories, feedback, pacer = new ApplicationPacer(), fieldDelay = 250, emailWait = 90_000 } = {}) {
     super()
     this.store = store
     this.profilePath = resolve(profilePath)
-    this.headless = headless
     this.draft = draft
     this.aiAssist = aiAssist
     this.planner = planner
     this.reportFailure = reportFailure
-    this.launch = launch ?? (() => puppeteer.launch({ headless: this.headless, args: chromeArgs }))
+    this.launch = launch ?? connectChrome
+    this.ownsBrowser = Boolean(launch)
+    this.pacer = pacer
+    const spaceFields = fieldPacer(fieldDelay)
+    this.waitForField = async () => {
+      await spaceFields()
+      this.#interruptOnPointer()
+      await this.#checkGate()
+      return this.pointerInterrupt.signal
+    }
+    this.emailWait = emailWait
+    this.preparedPages = new Map()
+    this.parked = new Map()
     this.browser = null
     this.page = null
     this.pageTaskId = null
@@ -49,7 +75,6 @@ export class Runner extends EventEmitter {
     this.trainingSnapshot = null
     this.correctionSnapshot = null
     this.current = null
-    this.approval = null
     this.looping = null
     this.paused = false
     this.logs = []
@@ -69,7 +94,9 @@ export class Runner extends EventEmitter {
       paused: this.paused,
       concurrency: 1,
       running: this.current?.id ?? null,
-      awaitingApproval: this.approval?.task.id ?? null,
+      awaitingApproval: this.parked.keys().next().value ?? null,
+      attention: [...this.parked.keys()].map((id) => ({ id, message: this.store.get(id).attention })),
+      nextStartAt: this.nextStartAt ?? null,
       queued: this.store.list().filter((task) => task.status === 'queued').map((task) => task.id),
       url: this.page && !this.page.isClosed() ? this.page.url() : null
     }
@@ -80,6 +107,8 @@ export class Runner extends EventEmitter {
   /** Begin processing the queue; resolves when the queue drains. */
   start() {
     this.paused = false
+    clearTimeout(this.paceTimer)
+    this.nextStartAt = null
     this.#emitState()
     this.looping ??= this.#loop().finally(() => {
       this.looping = null
@@ -90,26 +119,36 @@ export class Runner extends EventEmitter {
 
   pause() {
     this.paused = true
+    clearTimeout(this.paceTimer)
+    this.nextStartAt = null
     this.#emitState()
   }
 
   async #loop() {
     while (!this.paused) {
-      const task = this.store.list().find((candidate) => candidate.status === 'queued')
+      const queued = this.store.list().filter((candidate) => candidate.status === 'queued')
+      const task = queued.find((candidate) => this.parked.has(candidate.id)) ?? queued[0]
       if (!task) break
+      const next = this.parked.has(task.id) ? null : await this.pacer.claim().catch((error) => {
+        this.log(`Pacing history could not be saved. Queue paused. ${error.message}`, 'error')
+        this.pause()
+        return null
+      })
+      if (this.paused) break
+      if (next) {
+        this.nextStartAt = next
+        this.log(`Hourly application limit reached. Next start at ${new Date(next).toLocaleTimeString()}.`)
+        this.paceTimer = setTimeout(() => this.start(), Math.max(1, next - Date.now()))
+        this.paceTimer.unref()
+        break
+      }
       await this.#runTask(task)
     }
   }
 
   async #ensureBrowser() {
     if (this.browser?.connected) return
-    try {
-      this.browser = await this.launch()
-    } catch (error) {
-      if (this.current?.cancelRequested) throw new Cancelled()
-      this.log(`Browser startup failed: ${error.message}. Auto-healing: restarting the browser once.`, 'warn')
-      this.browser = await this.launch()
-    }
+    this.browser = await this.launch()
     this.browser.on('disconnected', () => { this.browser = null; this.page = null; this.pageTaskId = null })
   }
 
@@ -167,18 +206,37 @@ export class Runner extends EventEmitter {
   }
 
   async applyCorrections(task) {
-    if (task.corrections === undefined) return []
-    if (!Array.isArray(task.corrections) || task.corrections.length > 20) throw new Error('Invalid task corrections.')
+    const saved = task.corrections ?? []
+    if (!Array.isArray(saved) || saved.length > 20) throw new Error('Invalid task corrections.')
+    const corrections = [...saved]
     const pending = []
-    for (const correction of task.corrections) {
+    if (this.training?.answers.length) {
+      this.#assertOrigin(task)
+      const snapshot = await inspectPage(this.page)
+      const origin = new URL(task.url).origin
+      const fields = snapshot.entries.filter(canReplay)
+      for (const field of fields) {
+        const key = this.training.key(origin, field)
+        const value = this.training.get(key)
+        const label = correctionLabel(field.label)
+        if (typeof value !== 'string' || (field.tag !== 'select' && !value.trim()) || saved.some((item) =>
+          item?.label === label && item.tag === field.tag && item.type === field.type)) continue
+        if (snapshot.truncated || fields.filter((candidate) => this.training.key(origin, candidate) === key).length !== 1) {
+          pending.push(`Review saved answer for: ${field.label}`)
+          continue
+        }
+        corrections.push({ label, tag: field.tag, type: field.type, value, taskUrl: task.url })
+      }
+    }
+    for (const correction of corrections) {
       if (!correction || typeof correction.label !== 'string' || !correction.label ||
-          typeof correction.value !== 'string' || !correction.value.trim() || correction.value.length > 5000 ||
+          typeof correction.value !== 'string' || (correction.tag !== 'select' && !correction.value.trim()) || correction.value.length > 5000 ||
           sensitiveCategory(correction.label)) throw new Error('Invalid task correction.')
       if (correction.taskUrl !== task.url) throw new Error('The task URL changed; saved corrections must be reviewed before filling.')
       this.#assertOrigin(task)
       const snapshot = await inspectPage(this.page)
       this.#assertOrigin(task)
-      const matches = snapshot.entries.filter((field) => canCorrect(field) && field.tag === correction.tag &&
+      const matches = snapshot.entries.filter((field) => canReplay(field) && field.tag === correction.tag &&
         field.type === correction.type && correctionLabel(field.label) === correction.label)
       if (snapshot.truncated || matches.length !== 1) {
         throw new Error(`Could not uniquely find the corrected field "${correction.label}"; review it manually.`)
@@ -187,12 +245,19 @@ export class Runner extends EventEmitter {
       const element = await this.page.$(field.selector)
       if (!element) throw new Error('The corrected field changed; review it manually.')
       try {
-        if (!await element.isVisible() || !await element.evaluate((node, selector) =>
-          node.isConnected && document.querySelector(selector) === node && !node.matches(':disabled,[readonly],[aria-readonly=true]'), field.selector)) {
+        if (!await element.isVisible() || !await element.evaluate(matchesCapturedTarget, field.selector)) {
           throw new Error('The corrected field changed; review it manually.')
         }
         this.#assertOrigin(task)
-        await element.asLocator().fill(correction.value)
+        const signal = await this.waitForField()
+        if (field.tag === 'select') {
+          if (!await selectAvailableOption(element, correction.value)) {
+            pending.push(`Saved option is unavailable for: ${field.label}`)
+            continue
+          }
+        } else {
+          await typeText(this.page, element, correction.value, signal)
+        }
         this.#assertOrigin(task)
         if (!await element.evaluate((node, value) => node.value === value, correction.value)) {
           throw new Error('The application did not retain the corrected answer.')
@@ -201,6 +266,7 @@ export class Runner extends EventEmitter {
         await element.dispose()
       }
       pending.push(`Verify corrected field: ${field.label} (including any suggestions).`)
+      this.log(`Reapplied and verified saved correction for field ${field.number}.`)
     }
     return pending
   }
@@ -238,7 +304,7 @@ export class Runner extends EventEmitter {
     if (!frame || frame.id !== id || frame.page !== page || frame.url !== page.url() || frame.token !== frameToken) {
       throw Object.assign(new Error('The training screen is stale; refresh it.'), { status: 409 })
     }
-    const viewport = page.viewport()
+    const viewport = page.viewport() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
     if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) {
       throw new Error('Select a point inside the browser view.')
     }
@@ -248,9 +314,20 @@ export class Runner extends EventEmitter {
     }
     const entries = snapshot.entries.filter((entry) => entry.kind === 'field' || entry.kind === 'dropdown')
     const selected = await page.evaluate(({ x, y, entries }) => {
-      const hit = document.elementFromPoint(x, y)
+      let hit = document.elementFromPoint(x, y)
+      while (hit?.shadowRoot) {
+        const inner = hit.shadowRoot.elementFromPoint(x, y)
+        if (!inner || inner === hit) break
+        hit = inner
+      }
       const element = hit?.closest('input, textarea, select') ?? hit?.closest('label')?.control
-      return entries.find((entry) => document.querySelector(entry.selector) === element) ?? null
+      return entries.find((entry) => {
+        let root = document
+        const parts = entry.selector.split(' >>>> ')
+        const target = parts.pop()
+        for (const part of parts) root = root?.querySelector(part)?.shadowRoot
+        return root?.querySelector(target) === element
+      }) ?? null
     }, { x, y, entries })
     if (!selected || selected.disabled || (selected.tag === 'input' &&
         !['text', 'email', 'tel', 'url', 'number', 'search'].includes(selected.type))) {
@@ -294,19 +371,14 @@ export class Runner extends EventEmitter {
         snapshot.truncated || !current || current.disabled || current.label !== selection.selected.label ||
         current.tag !== selection.selected.tag || current.type !== selection.selected.type ||
         JSON.stringify(current.rect) !== JSON.stringify(selection.selected.rect) ||
-        !await selection.element.evaluate((node, selector) => node.isConnected && document.querySelector(selector) === node && !node.readOnly, current.selector)) {
+        !await selection.element.evaluate(matchesCapturedTarget, current.selector)) {
       throw Object.assign(new Error('The field changed; select it again.'), { status: 409 })
     }
     this.trainingSnapshot = null
     if (current.tag === 'select') {
-      const available = await selection.element.evaluate((node, answer) =>
-        [...node.options].some((option) => option.value === answer && !option.disabled && !option.parentElement?.disabled), value)
-      if (!available) throw new Error('The selected option is no longer available.')
-      const values = await selection.element.select(value)
-      if (!values.includes(value)) throw new Error('The selected option is no longer available.')
+      if (!await selectAvailableOption(selection.element, value)) throw new Error('The selected option is no longer available.')
     } else {
-      await selection.element.asLocator().fill(value)
-      if (!await selection.element.evaluate((node, expected) => node.value === expected, value)) {
+      if (!await typeText(page, selection.element, value)) {
         throw new Error('The application did not retain the correction.')
       }
     }
@@ -351,38 +423,83 @@ export class Runner extends EventEmitter {
   }
 
   async #runTask(task) {
+    const handoff = this.parked.get(task.id)
+    if (handoff) {
+      clearTimeout(handoff.timer)
+      this.parked.delete(task.id)
+    }
     this.current = task
+    this.pointerMoved = false
+    this.pointerInterrupt = new AbortController()
     this.#emitState()
-    await this.store.setStatus(task, 'running', { error: null, pending: [], confirmed: false })
+    for (const [page, prepared] of this.preparedPages) {
+      if (prepared.task === task && page !== handoff?.page) {
+        prepared.stop()
+        if (!page.isClosed()) await page.close()
+      }
+    }
+    await this.store.setStatus(task, 'running', {
+      error: null, pending: handoff ? task.pending : [], confirmed: false, attention: null, prepared: false
+    })
     this.log(`Starting "${task.title}"`)
     let stage = 'startup'
     try {
       await this.#ensureBrowser()
-      if (this.page && !this.page.isClosed()) await this.page.close()
+      if (this.page && this.page !== handoff?.page && !this.page.isClosed() &&
+          !this.preparedPages.has(this.page) && ![...this.parked.values()].some((parked) => parked.page === this.page)) await this.page.close()
       this.pageTaskId = null
-      this.page = await this.browser.newPage()
+      this.page = handoff?.page ?? await this.browser.newPage()
       this.pageTaskId = task.id
-      if (this.aiAssist) {
+      if (!handoff) {
+        const page = this.page
+        await page.exposeFunction('__applicationPointerInterrupt', () => {
+          if (this.current?.id === task.id && this.page === page) {
+            this.pointerMoved = true
+            this.pointerInterrupt.abort()
+          }
+        })
+        await page.evaluateOnNewDocument(() => {
+          if (window.top !== window) return
+          addEventListener('pointermove', (event) => {
+            if (event.isTrusted && event.pointerType === 'mouse' && (event.movementX || event.movementY)) {
+              window.__applicationPointerInterrupt().catch(() => {})
+            }
+          }, { passive: true })
+        })
+      }
+      if (this.aiAssist && !handoff) {
         this.page.on('dialog', (dialog) => {
           this.log('A browser dialog appeared; dismissing it for manual review.', 'warn')
           dialog.dismiss().catch((error) => this.log(`Could not dismiss browser dialog: ${error.message}`, 'error'))
         })
       }
-      await this.page.setViewport({ width: 1280, height: 800 })
       await this.#startFrames()
 
       for (const action of task.actions) {
         if (action.status === 'done') continue
         if (task.cancelRequested) throw new Cancelled()
+        this.#interruptOnPointer()
         stage = action.type
         action.status = 'running'
         await this.store.touch(task)
         this.log(`Action: ${action.type}`)
         try {
-          await this.#perform(task, action)
-          if (['fill', 'click', 'type', 'wait', 'screenshot'].includes(action.type)) await this.capturePage(task.id)
+          if (action.type !== 'open') await this.#checkGate()
+          try {
+            await this.#perform(task, action)
+          } catch (error) {
+            if (error instanceof Cancelled || error instanceof Handoff || task.cancelRequested) throw error
+            await this.#checkGate()
+            if (['fill', 'type', 'wait'].includes(action.type) && this.page && !this.page.isClosed()) {
+              throw new Handoff('error', `The ${action.type} step could not finish. ${error.message} Correct the issue in Chrome, then choose Continue to retry this step.`)
+            }
+            throw error
+          }
+          if (action.type !== 'submit') await this.#checkGate()
+          if (['click', 'type', 'wait', 'screenshot'].includes(action.type)) await this.capturePage(task.id)
         } catch (error) {
-          action.status = error instanceof Cancelled ? 'pending' : 'failed'
+          action.status = error instanceof Handoff && ['open', 'click'].includes(action.type) ? 'done' :
+            error instanceof Cancelled || error instanceof Handoff ? 'pending' : 'failed'
           action.error = error.message
           throw error
         }
@@ -390,16 +507,21 @@ export class Runner extends EventEmitter {
         delete action.error
         await this.store.touch(task)
       }
+      if (!task.prepared && task.actions.some((action) => action.type === 'fill')) {
+        await this.#prepareForManualSubmission(task, {})
+      }
       await this.store.setStatus(task, 'done')
       this.log(`Finished "${task.title}"`)
     } catch (error) {
-      if (error instanceof Cancelled) {
+      if (error instanceof Handoff) {
+        await this.#park(task, error)
+      } else if (error instanceof Cancelled) {
         await this.store.setStatus(task, 'cancelled', { error: null })
         this.log(`Stopped "${task.title}"`, 'warn')
       } else {
         await this.store.setStatus(task, 'failed', { error: error.message })
         this.log(`Failed: ${error.message}`, 'error')
-        if (this.reportFailure && !(error instanceof Rejected)) {
+        if (this.reportFailure) {
           try {
             await this.reportFailure(stage)
             this.log('Sent a minimal failure report to GitHub.', 'warn')
@@ -437,48 +559,107 @@ export class Runner extends EventEmitter {
           throw new Error('open actions must stay on the task URL origin.')
         }
         await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
-        await this.capturePage(task.id)
+          await this.#checkGate()
+          await this.capturePage(task.id)
         break
       }
       case 'fill': {
         this.#assertOrigin(task)
-        await this.capturePage(task.id)
         const fields = action.fields ?? (parseGreenhouse(task.url) ? greenhouseFields : null)
         const profile = JSON.parse(await readFile(this.profilePath, 'utf8'))
         if (action.values) profile.values = { ...profile.values, ...action.values }
         if (!fields && !this.aiAssist) throw new Error('This URL has no preset; give the fill action a fields array or enable AI_ASSIST.')
+        const onField = (message, field) => this.log(`${message} (${field}).`)
         const pending = fields
-          ? await fillApplication(page, { url: task.url, fields }, profile, this.profilePath, this.draft)
+          ? await fillApplication(page, { url: task.url, fields, context: JSON.stringify(await this.captureFillContext(task.id)) },
+            profile, this.profilePath, this.draft, onField, this.waitForField)
           : await assistFill(page, profile, this.profilePath, this.planner,
             () => this.log('Opening the application link on the same origin.'), true,
-            () => this.capturePage(task.id))
+            async () => {
+              const context = await this.captureFillContext(task.id)
+              this.log(`Processing ${context.earlierPages.length + 1} page captures before filling.`)
+              return context
+            }, onField, this.waitForField)
         task.pending = [...pending, ...await this.applyCorrections(task)]
+        const validation = await this.validatePage(task.id)
+        for (const field of [...validation.invalid, ...validation.unknownRequired]) {
+          task.pending.push(`Review field ${field.number}: ${field.label || field.type || 'unlabelled field'}`)
+        }
+        if (validation.truncated) task.pending.push('Page validation was truncated; review the form manually.')
         if (task.pending.length) this.log(`Review these fields: ${task.pending.join(', ')}`, 'warn')
         break
       }
       case 'click':
         this.#assertOrigin(task)
-        await page.locator(action.selector).setTimeout(10_000).click()
-        break
-      case 'type':
+        throw new Handoff('click', `Perform the configured click in Chrome (${action.selector}), then choose Continue.`)
+      case 'type': {
         this.#assertOrigin(task)
-        await page.locator(action.selector).setTimeout(10_000).fill(action.value)
+        const selector = await actionSelector(page, action.selector)
+        const element = await page.locator(selector).setTimeout(10_000).waitHandle({ signal: this.pointerInterrupt.signal })
+        try {
+          const signal = await this.waitForField()
+          if (!await typeText(page, element, action.value, signal)) throw new Error('The field did not retain its typed value.')
+          this.log(`Typed and verified field (${selector}).`)
+        } finally {
+          await element.dispose()
+        }
         break
+      }
       case 'wait':
-        if (action.selector) await page.waitForSelector(action.selector, { visible: true, timeout: 30_000 })
-        else await new Promise((done) => setTimeout(done, action.ms))
+        if (action.selector) {
+          const element = await page.waitForSelector(await actionSelector(page, action.selector), { visible: true, timeout: 30_000, signal: this.pointerInterrupt.signal })
+          await element?.dispose()
+        }
+        else await delay(action.ms, undefined, { signal: this.pointerInterrupt.signal })
         break
       case 'screenshot':
         // Screencast only emits on visual change; give it a moment to deliver a fresh frame.
         await new Promise((done) => setTimeout(done, 400))
         break
       case 'submit':
-        await this.#approveThenSubmit(task, action)
+        await this.#prepareForManualSubmission(task, action)
         break
     }
   }
 
-  async #approveThenSubmit(task, action) {
+  async captureFillContext(id) {
+    const snapshot = await this.capturePage(id)
+    const task = this.store.get(id)
+    const pageCopies = [...(task.pageCopies ?? []), copyPageText(snapshot)]
+    task.pageCopies = pageCopies
+    await this.store.touch(task)
+    this.log(`Saved page copy ${pageCopies.length} on this task before filling.`)
+    const pages = await this.pageInventories.get(id)
+    return { currentPage: snapshot, earlierPages: pages.filter((page) => page !== snapshot), pageCopies }
+  }
+
+  #interruptOnPointer() {
+    if (this.pointerMoved) throw new Handoff('pointer', 'Mouse movement detected in the application tab. You have control in Chrome. Choose Continue when you want the agent to resume.')
+  }
+
+  async #checkGate() {
+    const gate = await browserGate(this.page)
+    if (gate) throw new Handoff(gate, GATE_MESSAGES[gate])
+    this.#interruptOnPointer()
+  }
+
+  async #park(task, handoff) {
+    const { kind, message } = handoff
+    const page = this.page
+    const timer = kind === 'email' ? setTimeout(async () => {
+      if (this.parked.get(task.id)?.page !== page || await browserGate(page).catch(() => null) !== 'email') return
+      const overdue = 'The verification email has not been confirmed. Check spam, the address entered, or resend in Chrome. Continue after entering the code.'
+      this.log(overdue, 'warn', task.id)
+      await this.store.touch(Object.assign(task, { attention: overdue })).catch(() => {})
+    }, this.emailWait) : null
+    timer?.unref()
+    this.parked.set(task.id, { page, timer })
+    this.log(message, 'warn', task.id)
+    await this.store.setStatus(task, 'awaiting_approval', { attention: message })
+    await this.capturePage(task.id).catch(() => {})
+  }
+
+  async #prepareForManualSubmission(task, action) {
     this.#assertOrigin(task)
     const validation = await this.validatePage(task.id)
     const unresolved = [...validation.invalid, ...validation.unknownRequired]
@@ -487,68 +668,103 @@ export class Runner extends EventEmitter {
       const message = `Review field ${field.number}: ${field.label || field.type || 'unlabelled field'}`
       if (!task.pending.includes(message)) task.pending.push(message)
     }
-    await this.store.setStatus(task, 'awaiting_approval')
-    this.log('Review the form in the workstation, then approve or reject the submission.', 'warn')
-    this.#emitState()
-    try {
-      await new Promise((resolveApproval, rejectApproval) => {
-        this.approval = { task, resolve: resolveApproval, reject: rejectApproval }
-        this.#emitState()
-      })
-    } finally {
-      this.approval = null
-    }
-    await this.store.setStatus(task, 'running')
-    // From here the application may reach the employer, so a failure is no longer a safe retry.
-    task.submitAttempted = true
-    await this.store.touch(task)
-    await clickSubmit(this.page, { url: task.url, submitSelector: action.submitSelector ?? 'button[type=submit]' })
-    if (action.successSelector) {
-      await this.page.waitForSelector(action.successSelector, { visible: true, timeout: 15_000 })
-      task.confirmed = true
-      this.log('The configured confirmation appeared.')
-    } else {
-      const seen = await this.page.waitForFunction(
-        (source) => new RegExp(source, 'i').test(document.body?.innerText ?? ''),
-        { timeout: 15_000 },
-        CONFIRMATION_TEXT
-      ).then(() => true, () => false)
-      task.confirmed = seen
-      if (seen) this.log('A submission confirmation message appeared.')
-      else this.log('Submit clicked, but no confirmation was detected. Check the outcome in the workstation.', 'warn')
-    }
+    task.prepared = true
+    this.log('Prepared for manual submission. Review and submit in Chrome. The tab will stay open.')
+    this.#watchSubmission(task, action, this.page)
   }
 
-  approve(id) {
-    if (this.approval?.task.id !== id) throw Object.assign(new Error('Task is not awaiting approval.'), { status: 409 })
-    if (this.feedback?.pendingCategories(this.approval.task).length) {
-      throw Object.assign(new Error('Resolve the feedback notes before approving submission.'), { status: 409 })
+  #watchSubmission(task, action, page) {
+    let checking = false
+    let emailSince = null
+    const stop = () => {
+      clearInterval(timer)
+      this.preparedPages.delete(page)
     }
-    this.approval.resolve()
+    const timer = setInterval(async () => {
+      if (checking) return
+      if (page.isClosed() || !this.store.list().includes(task)) return stop()
+      checking = true
+      try {
+        const gate = await browserGate(page)
+        emailSince = gate === 'email' ? emailSince ?? Date.now() : null
+        const attention = emailSince && Date.now() - emailSince >= this.emailWait
+          ? 'Verification email still waiting. Check spam, the entered address, or use resend in Chrome.'
+          : gate ? GATE_MESSAGES[gate].replace(', then choose Continue.', '.') : null
+        if (attention !== task.attention) {
+          task.attention = attention
+          if (attention) this.log(attention, 'warn', task.id)
+          await this.store.touch(task)
+        }
+        if (gate || new URL(page.url()).origin !== new URL(task.url).origin) return
+        const marker = action.successSelector ? await page.$(action.successSelector) : null
+        const confirmed = action.successSelector
+          ? await marker?.isVisible().finally(() => marker.dispose())
+          : await page.evaluate((source) => new RegExp(source, 'i').test(document.body?.innerText ?? ''), CONFIRMATION_TEXT)
+        if (!confirmed) return
+        await this.store.touch(Object.assign(task, { confirmed: true, submitAttempted: true, attention: null }))
+        this.log('Recorded the confirmation after manual submission.', 'info', task.id)
+        const snapshot = await inspectPage(page)
+        await this.pageInventories.add(task.id, snapshot)
+        clearInterval(timer)
+      } catch {
+        // Navigation can replace the page while it is being inspected. The next poll checks it again.
+      } finally {
+        checking = false
+      }
+    }, 1000)
+    timer.unref()
+    this.preparedPages.set(page, { task, stop })
+    page.once('close', stop)
   }
 
-  reject(id) {
-    if (this.approval?.task.id !== id) throw Object.assign(new Error('Task is not awaiting approval.'), { status: 409 })
-    this.approval.reject(new Rejected())
+  async focusPrepared(id) {
+    const parked = this.parked.get(id)
+    if (parked && !parked.page.isClosed()) return parked.page.bringToFront()
+    const entry = [...this.preparedPages].find(([, prepared]) => prepared.task.id === id)
+    if (!entry) throw Object.assign(new Error('The prepared Chrome tab is no longer tracked.'), { status: 409 })
+    await entry[0].bringToFront()
+  }
+
+  async approve(id) {
+    const handoff = this.parked.get(id)
+    const task = this.store.get(id)
+    if (!handoff || task.status !== 'awaiting_approval') throw Object.assign(new Error('Task is not waiting for your input.'), { status: 409 })
+    if (handoff.page.isClosed()) throw Object.assign(new Error('The application tab was closed. Stop this handoff and queue the task again.'), { status: 409 })
+    const gate = await browserGate(handoff.page)
+    if (gate) throw Object.assign(new Error(GATE_MESSAGES[gate]), { status: 409 })
+    if (this.parked.get(id) !== handoff || task.status !== 'awaiting_approval') return
+    clearTimeout(handoff.timer)
+    await this.store.setStatus(task, 'queued', { attention: null })
+    this.start()
+  }
+
+  async reject(id) {
+    if (!this.parked.has(id)) throw Object.assign(new Error('Task is not waiting for your input.'), { status: 409 })
+    await this.stop(id)
   }
 
   /** Stop a running task, or take a queued one off the queue. */
   async stop(id) {
     const task = this.store.get(id)
-    if (this.current?.id === id) {
+    const handoff = this.parked.get(id)
+    if (handoff) {
+      clearTimeout(handoff.timer)
+      this.parked.delete(id)
+      await this.store.setStatus(task, 'cancelled', { attention: null })
+    } else if (this.current?.id === id) {
       task.cancelRequested = true
-      this.approval?.reject(new Cancelled())
     } else if (task.status === 'queued') {
       await this.store.setStatus(task, 'cancelled')
     }
   }
 
   async close() {
-    this.paused = true
+    this.pause()
     await this.#stopFrames()
-    this.approval?.reject(new Cancelled())
+    for (const { timer } of this.parked.values()) clearTimeout(timer)
     await this.looping?.catch(() => {})
-    await this.browser?.close().catch(() => {})
+    for (const { stop } of this.preparedPages.values()) stop()
+    if (this.browser) await releaseChrome(this.browser, this.ownsBrowser).catch(() => {})
     this.browser = null
   }
 }

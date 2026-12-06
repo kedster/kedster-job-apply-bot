@@ -1,4 +1,6 @@
 import { collectJobs, jobsToCsv } from './collector.mjs'
+import { defaultDiscover } from './discovery.mjs'
+import { ApplicationPacer } from './pacing.mjs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, resolve } from 'node:path'
@@ -44,7 +46,7 @@ async function readBody(request, limit = MAX_BODY) {
 
 export const API_DESCRIPTION = {
   name: 'job-apply-bot workstation API',
-  notes: 'Local only. POST/PATCH bodies are JSON. Submissions always wait for approval via POST /api/tasks/:id/approve.',
+  notes: 'Local only. POST/PATCH bodies are JSON. You submit in Chrome. Continue resumes sign-in and verification holds.',
   actionTypes: ACTION_TYPES,
   endpoints: {
     'GET /api/state': 'Tasks, runner state, recent logs.',
@@ -53,7 +55,7 @@ export const API_DESCRIPTION = {
     'GET /api/tasks': 'List tasks.',
     'POST /api/tasks': '{url, title?, actions?, autoQueue?} create a task. Default actions: open, fill, screenshot (+submit for Greenhouse).',
     'GET|PATCH|DELETE /api/tasks/:id': 'Read, edit (title, url, actions) or delete a task.',
-    'GET /api/tasks/:id/context': 'Privacy-minimized task context for the master helper.',
+    'GET /api/tasks/:id/context': 'Task context and ordered page captures for agent handoff.',
     'GET|POST /api/tasks/:id/inventory': 'Read local page inventories, or capture the open page for this task.',
     'GET|POST /api/tasks/:id/feedback': 'Read or manage local feedback notes for this task and opted-in site matches.',
     'POST /api/tasks/:id/validation': 'Inspect visible fields on the current task page without changing it.',
@@ -63,7 +65,7 @@ export const API_DESCRIPTION = {
     'POST /api/tasks/:id/actions': 'Append one action, e.g. {type:"click", selector:"#next"}.',
     'POST /api/tasks/:id/queue': 'Put the task in the run queue.',
     'POST /api/tasks/:id/stop': 'Stop a running task or dequeue a queued one.',
-    'POST /api/tasks/:id/approve | reject': 'Resolve a pending submit action.',
+    'POST /api/tasks/:id/approve | reject | focus': 'Continue or stop a human-input hold, or focus a prepared Chrome tab.',
     'POST /api/queue/start | pause': 'Start or pause the sequential queue.',
     'GET /api/logs': 'Recent log entries.',
     'GET /api/job-search/preferences': 'Read optional jobSearch preferences from the local profile.',
@@ -71,7 +73,7 @@ export const API_DESCRIPTION = {
     'GET /api/funnel': 'Job funnel: jobs, counts by stage, stages, and the per-run limit.',
     'GET /api/funnel/resumes': 'Configured local resume options and file availability.',
     'POST /api/funnel/preview': '{csv, validate?} parse a CSV (url column required; company, title, location, notes optional) and report row validation, duplicates, and link status.',
-    'POST /api/funnel/collect': '{url, maxJobs?} open a job board in the signed-in Chrome profile (CHROME_PROFILE), collect job links, follow each to the real application URL, and import them into the funnel.',
+    'POST /api/funnel/collect': '{url, maxJobs?} use the Chrome session on port 9222 to collect job links and import them into the funnel.',
     'POST /api/funnel/import': '{csv, rows?} import every valid row (or only the listed row numbers).',
     'POST /api/funnel/jobs': '{url, company?, title?, location?, notes?} add one job and review it.',
     'GET|PATCH|DELETE /api/funnel/jobs/:id': 'Read, edit, or delete a funnel job. Changing the URL reruns validation and discovery.',
@@ -79,13 +81,13 @@ export const API_DESCRIPTION = {
     'POST /api/funnel/jobs/:id/answers': '{answers:[{key, value, save?}]} answer required questions; save:true reuses the answer on other jobs.',
     'POST /api/funnel/jobs/:id/resolve': '{outcome:"submitted"|"not_submitted"} settle a Needs Review job after checking the employer confirmation.',
     'POST /api/funnel/review': '{ids} rerun validation + discovery for many jobs.',
-    'POST /api/funnel/run': `{ids} queue up to ${MAX_RUN} Ready jobs (more are rejected). Jobs run one at a time and each submit still waits for approval.`,
+    'POST /api/funnel/run': `{ids} queue up to ${MAX_RUN} Ready jobs. Forms are prepared one at a time for manual submission in Chrome.`,
     'POST /api/funnel/retry': '{ids, confirmNotSubmitted?} requeue Failed jobs; Needs Review jobs need confirmNotSubmitted. Submitted jobs are never resubmitted.',
     'POST /api/funnel/delete': '{ids} delete many jobs.'
   }
 }
 
-export async function createApp({ dataFile, profilePath, headless = true, chromeArgs = [], draft, launch, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask } = {}) {
+export async function createApp({ dataFile, profilePath, draft, launch, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000 } = {}) {
   const store = new TaskStore(dataFile)
   await store.load()
   const training = new TrainingStore(dataFile && resolve(dirname(dataFile), 'training.json'))
@@ -93,22 +95,31 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
   const feedback = new FeedbackStore(dataFile && resolve(dirname(dataFile), 'feedback.json'))
   await feedback.load()
   const inventories = new PageInventoryStore(dataFile && resolve(dirname(dataFile), 'page-inventories'))
-  const runner = new Runner(store, { profilePath, headless, chromeArgs, draft, launch, aiAssist, planner, reportFailure, training, inventories, feedback })
+  if (!Number.isInteger(fieldDelay) || fieldDelay < 0 || !Number.isInteger(emailWait) || emailWait < 1) {
+    throw new Error('FIELD_DELAY_MS and EMAIL_VERIFICATION_WAIT_MS must be valid millisecond counts.')
+  }
+  const pacer = new ApplicationPacer(dataFile && resolve(dirname(dataFile), 'application-pacing.json'), applicationLimit)
+  const runner = new Runner(store, { profilePath, draft, launch, aiAssist, planner, reportFailure, training, inventories, feedback, pacer, fieldDelay, emailWait })
   const clients = new Set()
   const broadcast = (event, data) => {
     const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`
-    for (const client of clients) client.write(payload)
+    for (const client of clients) if (!client.writableEnded && !client.destroyed) client.write(payload)
   }
   const funnel = new Funnel({
     file: dataFile && resolve(dirname(dataFile), 'funnel.json'),
     tasks: store,
     profilePath: profilePath ?? 'profile.json',
     checkLink,
-    discover,
+    discover: discover ?? ((url) => defaultDiscover(url, { launch })),
+    concurrency: 1,
     start: () => runner.start(),
     stop: (taskId) => runner.stop(taskId)
   })
   await funnel.load()
+  const discoveryPages = (task) => funnel.list().find((job) =>
+    job.taskId === task.id || (!job.taskId && job.url === task.url))?.discovery?.pages
+  const pageHistory = (discovered, captured) => [...(discovered ?? []), ...captured]
+    .sort((left, right) => (left.capturedAt ?? '').localeCompare(right.capturedAt ?? ''))
   funnel.on('change', (job) => broadcast('job', job))
   store.on('change', (task) => broadcast('task', task))
   runner.on('state', (state) => broadcast('state', state))
@@ -134,7 +145,7 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
       }
       if (path === '/api/funnel/collect') {
         const body = await readBody(request)
-        const jobs = await collect(assertHttpUrl(body.url), { userDataDir: chromeProfile, headless, chromeArgs, maxJobs: body.maxJobs })
+        const jobs = await collect(assertHttpUrl(body.url), { userDataDir: chromeProfile, maxJobs: body.maxJobs })
         return send(response, 201, { collected: jobs.length, ...(await funnel.importCsv(jobsToCsv(jobs))) })
       }
       if (path === '/api/funnel/jobs') return send(response, 201, await funnel.create(await readBody(request)))
@@ -265,17 +276,24 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
       }
       if (verb === 'context' && method === 'GET') {
         const task = store.get(id)
-        return send(response, 200, taskContext(task, runner.state(), summarizePage(await runner.pageInventories.get(id)), feedback.pendingCategories(task)))
+        const pages = pageHistory(discoveryPages(task), await runner.pageInventories.get(id))
+        const context = taskContext(task, runner.state(), summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.forTask(task) })
+        return send(response, 200, { ...context, pages })
       }
       if (verb === 'advise' && method === 'POST') {
         const task = store.get(id)
         const snapshot = JSON.stringify(task)
         const feedbackRevision = feedback.revision
-        const page = summarizePage(await runner.pageInventories.get(id))
-        const result = await adviseTask(task, runner.state(), masterPlanner, page, feedback.pendingCategories(task))
+        const captured = await runner.pageInventories.get(id)
+        const discovered = discoveryPages(task)
+        const pages = pageHistory(discovered, captured)
+        const result = await adviseTask(task, runner.state(), masterPlanner, summarizePage(pages), feedback.pendingCategories(task), { pages, notes: feedback.forTask(task) })
         const current = store.get(id)
-        const context = taskContext(current, runner.state(), summarizePage(await runner.pageInventories.get(id)), feedback.pendingCategories(current))
-        if (feedback.revision !== feedbackRevision || JSON.stringify(current) !== snapshot || JSON.stringify(context) !== JSON.stringify(result.context)) {
+        const latestCaptured = await runner.pageInventories.get(id)
+        const latestDiscovered = discoveryPages(current)
+        const latestPages = pageHistory(latestDiscovered, latestCaptured)
+        const context = taskContext(current, runner.state(), summarizePage(latestPages), feedback.pendingCategories(current), { pages: latestPages, notes: feedback.forTask(current) })
+        if (latestCaptured !== captured || latestDiscovered !== discovered || feedback.revision !== feedbackRevision || JSON.stringify(current) !== snapshot || JSON.stringify(context) !== JSON.stringify(result.context)) {
           throw Object.assign(new Error('Task changed while the master was planning; request a new recommendation.'), { status: 409 })
         }
         return send(response, 200, { ...result, context })
@@ -305,11 +323,15 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
           return send(response, 200, store.get(id))
         }
         if (verb === 'approve') {
-          runner.approve(id)
+          await runner.approve(id)
           return send(response, 200, store.get(id))
         }
+        if (verb === 'focus') {
+          await runner.focusPrepared(id)
+          return send(response, 200, { ok: true })
+        }
         if (verb === 'reject') {
-          runner.reject(id)
+          await runner.reject(id)
           return send(response, 200, store.get(id))
         }
       }
@@ -334,6 +356,7 @@ export async function createApp({ dataFile, profilePath, headless = true, chrome
 
   const close = async () => {
     for (const client of clients) client.end()
+    clients.clear()
     await funnel.save()
     await runner.close()
     server.closeAllConnections?.()
@@ -347,11 +370,15 @@ async function main() {
   const app = await createApp({
     dataFile: resolve(process.env.DATA_FILE ?? 'data/tasks.json'),
     profilePath: process.env.PROFILE ?? 'profile.json',
-    headless: process.env.HEADFUL !== '1',
-    chromeProfile: process.env.CHROME_PROFILE ?? 'data/chrome-profile',
     aiAssist: process.env.AI_ASSIST === '1',
     reportFailure: createFailureReporter(process.env.GITHUB_ERROR_REPORT_REPO),
-    chromeArgs: process.env.CHROME_ARGS?.split(' ').filter(Boolean)
+    applicationLimit: Number(process.env.APPLICATIONS_PER_HOUR ?? 5),
+    fieldDelay: Number(process.env.FIELD_DELAY_MS ?? 250),
+    emailWait: Number(process.env.EMAIL_VERIFICATION_WAIT_MS ?? 90_000)
+  })
+  app.runner.on('log', ({ time, level, message }) => {
+    const output = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log
+    output(`[${time}] ${message}`)
   })
   app.server.listen(port, '127.0.0.1', () => {
     console.log(`Workstation ready at http://127.0.0.1:${port}`)

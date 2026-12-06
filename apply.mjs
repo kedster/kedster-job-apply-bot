@@ -1,10 +1,8 @@
 import { access, readFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
-import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
-import puppeteer from 'puppeteer'
-import { greenhouseFields, parseGreenhouse } from './greenhouse.mjs'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
+import { findElements, typeText } from './browser-fields.mjs'
 
 const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'))
 
@@ -43,7 +41,7 @@ export async function draftAnswer(question, facts, jobContext) {
 }
 
 async function uniqueElement(page, selector, optional = false) {
-  const matches = await page.$$(selector)
+  const matches = await findElements(page, selector)
   if (!matches.length && optional) return null
   if (matches.length !== 1) {
     await Promise.all(matches.map((match) => match.dispose()))
@@ -52,7 +50,7 @@ async function uniqueElement(page, selector, optional = false) {
   return matches[0]
 }
 
-export async function fillApplication(page, job, profile, profilePath, draft = draftAnswer) {
+export async function fillApplication(page, job, profile, profilePath, draft = draftAnswer, onField = () => {}, waitForField = async () => {}) {
   const pending = []
   for (const field of job.fields) {
     if (field.question && sensitiveCategory(field.question)) {
@@ -69,35 +67,41 @@ export async function fillApplication(page, job, profile, profilePath, draft = d
 
     const element = await uniqueElement(page, field.selector, field.optional)
     if (!element) {
+      onField('Field not found', field.selector)
       pending.push(field.profileKey)
       continue
     }
     try {
       if (!await element.isVisible()) throw new Error(`Field is hidden: ${field.selector}`)
+      const inShadow = await element.evaluate((node) => node.getRootNode() instanceof ShadowRoot)
+      onField(inShadow ? 'Found field in open shadow root' : 'Found field', field.selector)
       const kind = await element.evaluate((input) => {
         if (input.matches(':disabled')) return 'disabled'
         if (input.matches('input[type=file]')) return 'file'
         if (input.matches('select:not([multiple])')) return 'select'
-        if (input.matches('textarea:not([readonly]), input:is([type=text], [type=email], [type=tel], [type=url], [type=number], :not([type])):not([readonly])')) return 'text'
+        if (input.matches('textarea:not([readonly]), input:is([type=text], [type=email], [type=tel], [type=url], [type=number], [type=search], :not([type])):not([readonly])')) return 'text'
         return 'unsupported'
       })
+      const signal = await waitForField()
       if (field.kind === 'file' && kind === 'file') {
         const path = resolve(dirname(profilePath), value)
         await access(path)
         await element.uploadFile(path)
+        onField('Attached file', field.selector)
         continue
       }
       if (field.kind === 'select' && kind === 'select') {
         if (!(await element.select(value)).includes(value)) {
           throw new Error(`Configured option is unavailable for ${field.selector}.`)
         }
+        onField('Selected option', field.selector)
         continue
       }
       if ((field.kind ?? 'text') !== 'text' || kind !== 'text') {
         throw new Error(`Configured field type does not match ${field.selector}.`)
       }
-      await page.locator(field.selector).fill(value)
-      const populated = await element.evaluate((input, expected) => input.value === expected, value)
+      const populated = await typeText(page, element, value, signal)
+      onField(populated ? 'Typed and verified field' : 'Field did not retain typed value', field.selector)
       if (!populated) pending.push(field.question ?? field.profileKey)
     } finally {
       await element.dispose()
@@ -106,88 +110,23 @@ export async function fillApplication(page, job, profile, profilePath, draft = d
   return pending
 }
 
-export async function clickSubmit(page, job) {
-  if (!job.submitSelector) throw new Error('Configure submitSelector or submit in Chrome.')
-  if (new URL(page.url()).origin !== new URL(job.url).origin) {
-    throw new Error('The browser moved to a different origin. Return to the application to continue.')
-  }
-  const submit = await uniqueElement(page, job.submitSelector)
-  try {
-    const valid = await submit.evaluate((button) =>
-      button.matches('button[type=submit], button:not([type]), input[type=submit]') &&
-      !button.matches(':disabled,[aria-disabled=true]') &&
-      Boolean(button.form?.reportValidity()))
-    if (!valid || !await submit.isVisible()) {
-      throw new Error('Check the form and complete any required fields in Chrome.')
-    }
-    await submit.click()
-  } finally {
-    await submit.dispose()
-  }
-}
-
 async function main() {
-  const [jobFile, profileFile = 'profile.json'] = process.argv.slice(2)
-  if (!jobFile || !process.stdin.isTTY) {
-    throw new Error('Run in an interactive terminal: npm run apply -- jobs/example.json')
-  }
+  const [jobFile] = process.argv.slice(2)
+  if (!jobFile) throw new Error('Usage: npm run apply -- <application-url-or-job-file>')
 
   const job = URL.canParse(jobFile)
     ? { url: jobFile }
     : await readJson(jobFile)
-  if (parseGreenhouse(job.url)) {
-    job.fields ??= greenhouseFields
-    job.submitSelector ??= 'button[type=submit]'
-  }
-  if (!Array.isArray(job.fields)) {
-    throw new Error('Use a Greenhouse application URL or a job JSON with a fields array.')
-  }
-  const profilePath = resolve(profileFile)
-  const profile = await readJson(profilePath)
-  const target = new URL(job.url)
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)
-  if (target.protocol !== 'https:' && !(loopback && target.protocol === 'http:')) {
-    throw new Error('Use an HTTPS application URL or an HTTP localhost demo.')
-  }
-
-  const browser = await puppeteer.launch({ headless: false })
-  const terminal = createInterface({ input: process.stdin, output: process.stdout })
-  try {
-    const [page] = await browser.pages()
-    await page.goto(target.href, { waitUntil: 'domcontentloaded' })
-    await terminal.question('Open the application form in Chrome, then press Enter to fill it. ')
-    if (new URL(page.url()).origin !== target.origin) {
-      throw new Error('The application form must be on the configured origin.')
-    }
-    try {
-      const pending = await fillApplication(page, job, profile, profilePath)
-      if (pending.length) console.log('Review these fields in Chrome:', pending)
-    } catch (error) {
-      console.error(error.message)
-      console.log('You can finish the form manually in Chrome.')
-      await terminal.question('Press Enter to close the browser. ')
-      return
-    }
-    const action = await terminal.question(
-      'Review the form in Chrome. Type SUBMIT to send it, or press Enter to close. '
-    )
-    if (action !== 'SUBMIT') return
-    try {
-      await clickSubmit(page, job)
-      if (job.successSelector) {
-        await page.waitForSelector(job.successSelector, { visible: true, timeout: 15_000 })
-        console.log('The configured confirmation appeared in Chrome.')
-      } else {
-        console.log('Submit clicked. Check the outcome in Chrome.')
-      }
-    } catch (error) {
-      console.error(`Submission could not be confirmed. Check Chrome before retrying. ${error.message}`)
-    }
-    await terminal.question('Press Enter to close the browser. ')
-  } finally {
-    terminal.close()
-    await browser.close()
-  }
+  const response = await fetch(`http://127.0.0.1:${Number(process.env.PORT ?? 3000)}/api/tasks`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url: job.url, title: job.title, autoQueue: true, actions: [
+      { type: 'open' }, { type: 'fill', fields: job.fields },
+      { type: 'submit', successSelector: job.successSelector }
+    ] })
+  }).catch((cause) => { throw new Error('Start the workstation with npm start before queuing an application.', { cause }) })
+  if (!response.ok) throw new Error((await response.json()).error)
+  console.log('Queued in the workstation. Review and submit the prepared form in Chrome.')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

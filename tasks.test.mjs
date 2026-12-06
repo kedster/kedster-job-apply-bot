@@ -7,6 +7,10 @@ import { join } from 'node:path'
 import test from 'node:test'
 import puppeteer from 'puppeteer'
 import { createApp } from './server.mjs'
+import { connectChrome, releaseChrome } from './chrome.mjs'
+import { browserGate } from './browser-gates.mjs'
+import { ApplicationPacer, fieldPacer } from './pacing.mjs'
+import { fillApplication } from './apply.mjs'
 import { assistFill, planFields } from './assist.mjs'
 import { greenhouseFields } from './greenhouse.mjs'
 import { adviseTask, planTask, summarizePage, taskContext } from './master.mjs'
@@ -60,37 +64,119 @@ test('concurrent task saves retain the latest state', async (t) => {
   assert.equal(JSON.parse(await readFile(file, 'utf8'))[0].title, 'Version 9')
 })
 
-test('browser startup recovery retries once and reports failures', async (t) => {
+test('an unavailable Chrome produces a clear error without launching a browser', async (t) => {
   const store = new TaskStore()
   const task = await store.create({ url: 'https://example.com', actions: [], autoQueue: true })
-  let attempts = 0
-  const runner = new Runner(store, { launch: async () => {
-    if (++attempts === 1) throw new Error('Temporary startup failure')
-    return launch()
-  } })
+  const reports = []
+  const runner = new Runner(store, { launch: async () => { throw new Error('Chrome unreachable at localhost:9222') },
+    reportFailure: async (stage) => reports.push(stage) })
   t.after(() => runner.close())
   await runner.start()
-  assert.equal(attempts, 2)
-  assert.equal(task.status, 'done')
-  assert.ok(runner.logs.some((entry) => /Auto-healing: restarting the browser once/.test(entry.message)))
-
-  const failedStore = new TaskStore()
-  const failedTask = await failedStore.create({ url: 'https://example.com', actions: [], autoQueue: true })
-  let failures = 0
-  const reports = []
-  const failedRunner = new Runner(failedStore, { launch: async () => {
-    failures++
-    throw new Error('Browser unavailable')
-  }, reportFailure: async (stage) => reports.push(stage) })
-  t.after(() => failedRunner.close())
-  await failedRunner.start()
-  assert.equal(failures, 2)
-  assert.equal(failedTask.status, 'failed')
-  assert.match(failedTask.error, /Browser unavailable/)
+  assert.equal(task.status, 'failed')
+  assert.match(task.error, /localhost:9222/)
   assert.deepEqual(reports, ['startup'])
 })
 
-test('AI assistance exposes only field hints and validates mappings before filling', async (t) => {
+test('CDP attaches to an existing Chrome and disconnect leaves it running', async (t) => {
+  const browser = await launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<title>Existing Chrome tab</title>')
+  const endpoint = new URL(browser.wsEndpoint())
+  const connection = await connectChrome(`http://${endpoint.host}`)
+  assert.ok((await Promise.all((await connection.pages()).map((tab) => tab.title()))).includes('Existing Chrome tab'))
+  await releaseChrome(connection)
+  assert.equal(await page.title(), 'Existing Chrome tab')
+  await page.setContent('<h1>Sign in</h1><input type="password">')
+  assert.equal(await browserGate(page), 'login')
+  await page.setContent('<h1>Verify that you are human</h1>')
+  assert.equal(await browserGate(page), 'captcha')
+})
+
+test('application limit defaults to five in a persisted rolling hour and field pacing spaces writes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'application-pace-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'pacing.json')
+  let now = 10_000_000
+  const pacer = new ApplicationPacer(file, undefined, () => now)
+  for (let i = 0; i < 5; i++) assert.equal(await pacer.claim(), null)
+  const reloaded = new ApplicationPacer(file, undefined, () => now)
+  assert.equal(await reloaded.claim(), now + 3_600_000)
+  now += 3_600_000
+  assert.equal(await reloaded.claim(), null)
+  const wait = fieldPacer(40)
+  await wait()
+  const start = Date.now()
+  await wait()
+  assert.ok(Date.now() - start >= 35)
+})
+
+test('runner leaves a second application queued when its configured hourly limit is reached', async (t) => {
+  const store = new TaskStore()
+  const first = await store.create({ url: 'https://example.test/one', actions: [], autoQueue: true })
+  const second = await store.create({ url: 'https://example.test/two', actions: [], autoQueue: true })
+  const runner = new Runner(store, { launch, pacer: new ApplicationPacer(null, 1) })
+  t.after(() => runner.close())
+  await runner.start()
+  assert.equal(first.status, 'done')
+  assert.equal(second.status, 'queued')
+  assert.ok(runner.state().nextStartAt > Date.now())
+})
+
+test('email verification escalates when the code is late and resumes only after confirmation', async (t) => {
+  const board = createServer((req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    res.end(req.url === '/complete' ? '<h1>Application form</h1>' : '<h1>Verify your email</h1><input autocomplete="one-time-code">')
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => board.close())
+  const app = await createApp({ launch, emailWait: 40 })
+  t.after(() => app.close())
+  const origin = `http://127.0.0.1:${board.address().port}`
+  const task = await app.store.create({ url: origin, actions: [{ type: 'open' }, { type: 'submit' }], autoQueue: true })
+  const next = await app.store.create({ url: `${origin}/complete`, actions: [{ type: 'open' }], autoQueue: true })
+  const running = app.runner.start()
+  await until(() => task.attention?.includes('has not been confirmed'))
+  assert.equal(task.status, 'awaiting_approval')
+  await running
+  assert.equal(next.status, 'done')
+  await assert.rejects(app.runner.approve(task.id), /Email verification/)
+  const page = (await app.runner.browser.pages()).find((tab) => tab.url() === `${origin}/`)
+  await page.goto(`${origin}/complete`)
+  assert.equal(task.status, 'awaiting_approval')
+  await app.runner.approve(task.id)
+  await app.runner.looping
+  assert.equal(task.status, 'done')
+  assert.equal(task.prepared, true)
+  assert.equal(task.submitAttempted, false)
+})
+
+test('moving the mouse hands off the current tab and lets the next job run', async (t) => {
+  const board = createServer((_req, res) => {
+    res.setHeader('Content-Type', 'text/html')
+    res.end('<h1>Application form</h1>')
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => board.close())
+  const app = await createApp({ launch })
+  t.after(() => app.close())
+  const origin = `http://127.0.0.1:${board.address().port}`
+  const first = await app.store.create({ url: origin, actions: [{ type: 'open' }, { type: 'wait', ms: 1000 }], autoQueue: true })
+  const next = await app.store.create({ url: `${origin}/next`, actions: [{ type: 'open' }], autoQueue: true })
+  const running = app.runner.start()
+  await until(() => first.actions[1].status === 'running')
+  await app.runner.page.mouse.move(60, 60, { steps: 3 })
+  await running
+  assert.match(first.attention, /Mouse movement detected/)
+  assert.equal(next.status, 'done')
+  await app.runner.approve(first.id)
+  await app.runner.looping
+  assert.equal(first.status, 'done')
+})
+
+test('AI assistance processes the page inventory before filling and validates mappings', async (t) => {
   const browser = await launch()
   t.after(() => browser.close())
   const page = await browser.newPage()
@@ -101,7 +187,10 @@ test('AI assistance exposes only field hints and validates mappings before filli
     <input name="unrecognized" value="private value">
   `)
   const profile = { values: { firstName: 'Private name', email: 'private@example.test' } }
-  const planner = async (fields) => {
+  const planner = async (fields, context) => {
+    assert.ok(JSON.parse(context).currentPage.entries.some((entry) => entry.label === 'Salary email'))
+    assert.ok(!context.includes('private value'))
+    assert.equal(await page.$eval('[name=first_name]', (input) => input.value), '')
     assert.deepEqual(fields, [
       { index: 0, type: 'text', hints: ['firstName'] },
       { index: 1, type: 'text', hints: ['email'] }
@@ -130,7 +219,7 @@ test('AI assistance exposes only field hints and validates mappings before filli
   assert.equal(page.url(), 'about:blank')
 })
 
-test('AI planner sends only its supplied categories to OpenAI', async (t) => {
+test('AI planner sends the supplied hints and page inventory to OpenAI', async (t) => {
   const originalFetch = globalThis.fetch
   const originalKey = process.env.OPENAI_API_KEY
   const originalModel = process.env.OPENAI_MODEL
@@ -148,21 +237,74 @@ test('AI planner sends only its supplied categories to OpenAI', async (t) => {
   process.env.OPENAI_MODEL = 'fallback-model'
   process.env.OPENAI_CHECK_MODEL = 'check-model'
   const models = []
+  const fields = [{ index: 0, type: 'text', hints: ['firstName'] }]
+  const page = { entries: [{ kind: 'text', text: 'Application instructions' }] }
   globalThis.fetch = async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses')
     const body = JSON.parse(options.body)
     models.push(body.model)
-    assert.deepEqual(JSON.parse(body.input), [{ index: 0, type: 'text', hints: ['firstName'] }])
+    assert.deepEqual(JSON.parse(body.input), { fields, page })
     assert.equal(body.store, false)
     return { ok: true, json: async () => ({
       status: 'completed',
       output: [{ content: [{ type: 'output_text', text: '{"fields":[{"index":0,"key":"firstName"}]}' }] }]
     }) }
   }
-  assert.deepEqual(await planFields([{ index: 0, type: 'text', hints: ['firstName'] }]), [{ index: 0, key: 'firstName' }])
+  assert.deepEqual(await planFields(fields, JSON.stringify(page)), [{ index: 0, key: 'firstName' }])
   delete process.env.OPENAI_CHECK_MODEL
-  await planFields([{ index: 0, type: 'text', hints: ['firstName'] }])
+  await planFields(fields, JSON.stringify(page))
   assert.deepEqual(models, ['check-model', 'fallback-model'])
+})
+
+test('open shadow roots expose fields and keyboard typing updates controlled values', async (t) => {
+  const browser = await launch()
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.setContent('<div id="application"></div>')
+  await page.evaluate(() => {
+    const outer = document.querySelector('#application').attachShadow({ mode: 'open' })
+    outer.innerHTML = '<div id="step"></div>'
+    const inner = outer.querySelector('#step').attachShadow({ mode: 'open' })
+    inner.innerHTML = '<p>Application step</p><label for="email">Email</label><input type="email" id="email" value="old@example.test"><label for="notes">Notes</label><textarea id="notes"></textarea>'
+    const input = inner.querySelector('#email')
+    window.fieldEvents = { keydowns: 0, input: 0, committed: null }
+    input.addEventListener('keydown', () => { window.fieldEvents.keydowns++ })
+    input.addEventListener('input', (event) => {
+      if (event.isTrusted) window.fieldEvents.input++
+    })
+    input.addEventListener('change', () => { window.fieldEvents.committed = input.value })
+  })
+  const snapshot = await inspectPage(page)
+  const email = snapshot.entries.find((entry) => entry.label === 'Email')
+  const notes = snapshot.entries.find((entry) => entry.label === 'Notes')
+  assert.match(email.selector, / >>>> .* >>>> /)
+  assert.doesNotMatch(JSON.stringify(snapshot), /old@example/)
+  const log = []
+  const pending = await fillApplication(page, { fields: [
+    { selector: '#email', profileKey: 'email' },
+    { selector: notes.selector, profileKey: 'notes' }
+  ] }, { values: { email: 'new@example.test', notes: 'Typed notes' } }, 'profile.json', undefined,
+  (message, selector) => log.push(`${message} ${selector}`))
+  assert.deepEqual(pending, [])
+  assert.equal(await page.$eval(email.selector, (element) => element.value), 'new@example.test')
+  assert.equal(await page.$eval(notes.selector, (element) => element.value), 'Typed notes')
+  const events = await page.evaluate(() => window.fieldEvents)
+  assert.ok(events.keydowns > 2)
+  assert.ok(events.input > 2)
+  assert.equal(events.committed, 'new@example.test')
+  assert.match(log.join('\n'), /open shadow root/)
+  assert.doesNotMatch(log.join('\n'), /new@example|Typed notes/)
+})
+
+test('page inventory retains captures in order beyond the old limit', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'job-page-history-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = '00000000-0000-0000-0000-000000000001'
+  const store = new PageInventoryStore(dir)
+  const pages = Array.from({ length: 25 }, (_, index) => `Application step ${index + 1}`)
+  for (const text of pages) await store.add(id, { entries: [{ kind: 'text', text }] })
+  const reloaded = await new PageInventoryStore(dir).get(id)
+  assert.deepEqual(reloaded.map((capture) => capture.entries[0].text), pages)
 })
 
 test('page inventory numbers visible content and maps required form fields without values', async (t) => {
@@ -216,7 +358,7 @@ test('screen validation reports unanswered, invalid, and custom required fields'
   assert.deepEqual(validation.alerts, ['Please check your email'])
 })
 
-test('approval review includes live invalid and uncertain required fields', async (t) => {
+test('manual review includes live invalid and uncertain required fields', async (t) => {
   let submissions = 0
   const board = createServer((req, res) => {
     if (req.method === 'POST') submissions++
@@ -230,12 +372,10 @@ test('approval review includes live invalid and uncertain required fields', asyn
   const app = await createApp({ launch })
   t.after(() => app.close())
   const task = await app.store.create({ url: `http://127.0.0.1:${board.address().port}/`, actions: [{ type: 'open' }, { type: 'submit' }], autoQueue: true })
-  const running = app.runner.start()
-  await until(() => app.runner.state().awaitingApproval === task.id)
+  await app.runner.start()
+  assert.ok(task.prepared)
   assert.ok(task.pending.some((item) => item.includes('Email')))
   assert.ok(task.pending.some((item) => item.includes('Custom')))
-  app.runner.reject(task.id)
-  await running
   assert.equal(submissions, 0)
 })
 
@@ -252,14 +392,15 @@ test('master context omits task secrets and rejects unsafe recommendations', asy
     ]
   })
   const context = taskContext(task, { running: null, url: 'https://private.example/' })
-  assert.deepEqual(context.allowed, ['inspect', 'start'])
+  assert.deepEqual(context.allowed, ['inspect'])
   const text = JSON.stringify(context)
   for (const secret of ['private', 'Private', 'example', 'acme', 'selector', task.id]) assert.ok(!text.includes(secret))
   const result = await adviseTask(task, { running: null }, async (input) => {
     assert.deepEqual(input, context)
-    return 'start'
+    return 'inspect'
   })
-  assert.equal(result.recommendation, 'start')
+  assert.equal(result.recommendation, 'inspect')
+  assert.match(result.question, /capture the application page/)
   assert.equal(task.status, 'idle')
   await assert.rejects(adviseTask(task, {}, async () => 'submit'), /invalid recommendation/)
   task.actions[1].fields[0].question = 'Private question'
@@ -286,6 +427,7 @@ test('master planner sends only whitelisted context', async (t) => {
     assert.equal(body.model, 'master-model')
     assert.equal(body.store, false)
     assert.ok(!body.input.includes('secret'))
+    assert.deepEqual(JSON.parse(body.input).pageCopies, [{ text: 'Rendered posting copy', truncated: false }])
     return { ok: true, json: async () => ({
       status: 'completed',
       output: [{ content: [{ type: 'output_text', text: '{"recommendation":"inspect"}' }] }]
@@ -302,12 +444,13 @@ test('master planner sends only whitelisted context', async (t) => {
     secret: 'secret'
   }
   context.feedback = ['missing_field']
-  assert.equal(await planTask(context), 'inspect')
+  context.pageCopies = [{ text: 'Rendered posting copy', truncated: false }]
+  assert.equal((await planTask(context)).recommendation, 'inspect')
   await assert.rejects(planTask({ ...context, platform: 'secret' }), /Invalid task context/)
 })
 
 test('master helper serves context and advises without running a task', async (t) => {
-  const app = await createApp({ masterPlanner: async () => 'start' })
+  const app = await createApp({ masterPlanner: async () => 'inspect' })
   app.server.listen(0, '127.0.0.1')
   await once(app.server, 'listening')
   t.after(() => app.close())
@@ -322,7 +465,7 @@ test('master helper serves context and advises without running a task', async (t
   await page.evaluate(() => [...document.querySelectorAll('#panel button')].find((button) => button.textContent === 'Gather context').click())
   await page.waitForFunction(() => document.querySelector('#panel pre')?.textContent.includes('"platform": "greenhouse"'))
   await page.evaluate(() => [...document.querySelectorAll('#panel button')].find((button) => button.textContent === 'Ask master').click())
-  await page.waitForFunction(() => document.querySelector('#panel pre')?.textContent.includes('"recommendation": "start"'))
+  await page.waitForFunction(() => document.querySelector('#panel pre')?.textContent.includes('"recommendation": "inspect"'))
   assert.equal(task.status, 'idle')
   assert.equal(app.runner.state().running, null)
 })
@@ -342,12 +485,12 @@ test('master rejects advice if the task changes during planning', async (t) => {
   const response = fetch(`http://127.0.0.1:${app.server.address().port}/api/tasks/${task.id}/advise`, { method: 'POST' })
   await planning
   await app.store.update(task.id, { title: 'Changed' })
-  release('start')
+  release('inspect')
   assert.equal((await response).status, 409)
   assert.equal(task.status, 'idle')
 })
 
-test('feedback stays local and blocks filling until addressed, including opted-in site reminders', async (t) => {
+test('master reads feedback details and unresolved notes block filling', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-feedback-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const board = createServer((_req, res) => {
@@ -361,8 +504,9 @@ test('feedback stays local and blocks filling until addressed, including opted-i
     dataFile: join(dir, 'tasks.json'), launch,
     masterPlanner: async (context) => {
       assert.deepEqual(context.feedback, ['missing_field'])
-      assert.doesNotMatch(JSON.stringify(context), /private feedback/)
-      return 'inspect'
+      assert.equal(context.notes[0].text, 'Look for the missing Location field')
+      assert.equal(context.pageFields[0].fields[0].label, 'Location')
+      return { recommendation: 'inspect', question: 'What should go in Location?' }
     }
   })
   app.server.listen(0, '127.0.0.1')
@@ -377,23 +521,30 @@ test('feedback stays local and blocks filling until addressed, including opted-i
     return { status: response.status, body: await response.json() }
   }
   const path = `/api/tasks/${task.id}/feedback`
-  const saved = await call(path, 'POST', { operation: 'add', category: 'missing_field', text: 'private feedback', reuse: true })
+  const saved = await call(path, 'POST', { operation: 'add', category: 'missing_field', text: 'Look for the missing Location field', reuse: true })
   assert.equal(saved.status, 200)
   assert.equal((await call(`/api/tasks/${other.id}/feedback`)).body.length, 1)
   assert.equal((await call(`/api/tasks/${different.id}/feedback`)).body.length, 0)
+  await app.runner.pageInventories.add(task.id, { truncated: false, entries: [
+    { kind: 'field', number: 1, label: 'Location', filled: false, required: true }
+  ] })
   const context = (await call(`/api/tasks/${task.id}/context`)).body
   assert.deepEqual(context.feedback, ['missing_field'])
   assert.ok(!context.allowed.includes('start'))
-  assert.doesNotMatch(JSON.stringify(context), /private feedback/)
-  assert.equal((await call(`/api/tasks/${task.id}/advise`, 'POST')).body.recommendation, 'inspect')
+  assert.equal(context.notes[0].text, 'Look for the missing Location field')
+  assert.equal((await call(`/api/tasks/${task.id}/advise`, 'POST')).body.question, 'What should go in Location?')
   const reloaded = new FeedbackStore(join(dir, 'feedback.json'))
   await reloaded.load()
-  assert.equal(reloaded.forTask(other)[0].text, 'private feedback')
+  assert.equal(reloaded.forTask(other)[0].text, 'Look for the missing Location field')
   await app.store.enqueue(task.id)
-  await app.runner.start()
-  assert.equal(task.status, 'failed')
-  assert.match(task.error, /Unresolved feedback/)
+  const run = app.runner.start()
+  await until(() => task.status === 'awaiting_approval')
+  assert.match(task.attention, /Unresolved feedback/)
   assert.equal((await call(path, 'POST', { operation: 'resolve', id: saved.body[0].id })).status, 200)
+  await run
+  await app.runner.approve(task.id)
+  await app.runner.looping
+  assert.equal(task.status, 'done', task.error)
   assert.deepEqual((await call(`/api/tasks/${other.id}/context`)).body.feedback, [])
   assert.equal((await call(path, 'POST', { operation: 'delete', id: saved.body[0].id })).body.length, 0)
   const browser = await launch()
@@ -401,10 +552,10 @@ test('feedback stays local and blocks filling until addressed, including opted-i
   const ui = await browser.newPage()
   await ui.setViewport({ width: 1440, height: 900 })
   await ui.goto(base)
-  await ui.waitForSelector(`[data-task-id="${task.id}"]`)
-  await ui.click(`[data-task-id="${task.id}"]`)
+  await ui.waitForSelector(`[data-task-id="${task.id}"] .title`)
+  await ui.click(`[data-task-id="${task.id}"] .title`)
   await ui.click('[data-view="feedback"]')
-  await ui.waitForFunction(() => !document.querySelector('[aria-label="Feedback note"]')?.disabled)
+  await ui.waitForFunction(() => document.querySelector('[aria-label="Feedback note"]:not(:disabled)'))
   await ui.type('[aria-label="Feedback note"]', 'Example local correction')
   await ui.evaluate(() => [...document.querySelectorAll('#panel button')].find((button) => button.textContent === 'Save feedback').click())
   await ui.waitForFunction(() => document.querySelector('#panel')?.textContent.includes('Feedback saved locally'))
@@ -414,6 +565,8 @@ test('feedback stays local and blocks filling until addressed, including opted-i
 test('training corrects selected fields and remembers only explicitly saved answers', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-training-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({ values: {} }))
   let submissions = 0
   const board = createServer((req, res) => {
     if (req.method === 'POST') submissions++
@@ -426,7 +579,7 @@ test('training corrects selected fields and remembers only explicitly saved answ
   board.listen(0, '127.0.0.1')
   await once(board, 'listening')
   t.after(() => board.close())
-  const app = await createApp({ dataFile: join(dir, 'tasks.json'), launch })
+  const app = await createApp({ dataFile: join(dir, 'tasks.json'), profilePath, launch })
   app.server.listen(0, '127.0.0.1')
   await once(app.server, 'listening')
   t.after(() => app.close())
@@ -439,6 +592,8 @@ test('training corrects selected fields and remembers only explicitly saved answ
   const base = `${serverUrl}/api/tasks/${task.id}/train`
   const inventories = await (await fetch(`${serverUrl}/api/tasks/${task.id}/inventory`)).json()
   assert.equal(inventories.length, 1)
+  const handoff = await (await fetch(`${serverUrl}/api/tasks/${task.id}/context`)).json()
+  assert.deepEqual(handoff.pages, inventories)
   assert.equal((await fetch(`${serverUrl}/api/tasks/${task.id}/inventory`, { method: 'POST' })).status, 200)
   const validation = await (await fetch(`${serverUrl}/api/tasks/${task.id}/validation`, { method: 'POST' })).json()
   assert.deepEqual(validation.unanswered.map((field) => field.label), ['Name', 'Salary'])
@@ -462,7 +617,6 @@ test('training corrects selected fields and remembers only explicitly saved answ
   const reloaded = new TrainingStore(join(dir, 'training.json'))
   await reloaded.load()
   assert.equal(reloaded.get(reloaded.key(new URL(task.url).origin, { tag: 'input', type: 'text', label: 'Name' })), 'Example answer')
-
   frame = (await call({ operation: 'frame' })).body
   selected = await call({ operation: 'select', frameToken: frame.token, ...await point('#name') })
   assert.equal(selected.body.saved, 'Example answer')
@@ -511,16 +665,21 @@ test('training corrects selected fields and remembers only explicitly saved answ
   const second = await app.store.create({
     url: task.url, actions: [{ type: 'open' }, { type: 'submit' }], autoQueue: true
   })
-  const run = app.runner.start()
-  await until(() => app.runner.state().awaitingApproval === second.id)
-  app.runner.reject(second.id)
-  await run
-  assert.equal(second.status, 'failed')
+  await app.runner.start()
+  assert.equal(second.status, 'done')
   assert.equal(submissions, 0)
   assert.ok((await app.runner.trainingFrame(second.id)).token)
+  const key = reloaded.key(new URL(task.url).origin, { tag: 'input', type: 'text', label: 'Name' })
+  await app.runner.training.save(key, 'Replay answer')
+  await app.runner.training.save(reloaded.key(new URL(task.url).origin, { tag: 'select', type: '', label: 'Role' }), 'b')
+  const retry = await app.store.create({ url: task.url, actions: [{ type: 'open' }, { type: 'fill', fields: [] }], autoQueue: true })
+  await app.runner.start()
+  assert.equal(retry.status, 'done', retry.error)
+  assert.equal(await app.runner.page.$eval('#name', (node) => node.value), 'Replay answer')
+  assert.equal(await app.runner.page.$eval('#role', (node) => node.value), 'b')
 })
 
-test('a rejected task can rerun with a missed location and stops at review', async (t) => {
+test('a prepared task can rerun with a missed location', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-correction-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const profilePath = join(dir, 'profile.json')
@@ -547,13 +706,10 @@ test('a rejected task can rerun with a missed location and stops at review', asy
     ],
     autoQueue: true
   })
-  const initialRun = app.runner.start()
-  await until(() => app.runner.state().awaitingApproval === task.id)
+  await app.runner.start()
   assert.equal(await app.runner.page.$eval('#location', (node) => node.value), '')
-  app.runner.reject(task.id)
-  await initialRun
   assert.equal(task.submitAttempted, false)
-  assert.equal(task.status, 'failed')
+  assert.equal(task.status, 'done')
   const base = `http://127.0.0.1:${app.server.address().port}`
   const scan = await (await fetch(`${base}/api/tasks/${task.id}/correction`)).json()
   const location = scan.fields.find((field) => field.label === 'Location')
@@ -570,7 +726,7 @@ test('a rejected task can rerun with a missed location and stops at review', asy
     body: JSON.stringify({ token: scan.token, number: location.number, value: 'Example city' })
   })
   assert.equal(stale.status, 409)
-  assert.equal(task.status, 'failed')
+  assert.equal(task.status, 'done')
   await app.runner.page.$eval('#duplicate', (node) => node.remove())
 
   const browser = await launch()
@@ -588,14 +744,12 @@ test('a rejected task can rerun with a missed location and stops at review', asy
   await ui.select('[aria-label="Missed field"]', option)
   await ui.type('[aria-label="Correct answer"]', 'Example city')
   await ui.evaluate(() => [...document.querySelectorAll('#panel button')].find((button) => button.textContent === 'Save correction and rerun').click())
-  await until(() => app.runner.state().awaitingApproval === task.id)
+  await until(() => task.status === 'done' && task.corrections?.length)
   assert.equal(await app.runner.page.$eval('#email', (node) => node.value), 'sample@example.test')
   assert.equal(await app.runner.page.$eval('#location', (node) => node.value), 'Example city')
   assert.ok(task.pending.some((item) => item.includes('Verify corrected field: Location')))
   assert.equal(submissions, 0)
   assert.doesNotMatch(JSON.stringify(taskContext(task, app.runner.state())), /Example city/)
-  app.runner.reject(task.id)
-  await app.runner.looping
   assert.equal(submissions, 0)
   task.submitAttempted = true
   await assert.rejects(app.store.enqueue(task.id), /Submission may already have occurred/)
@@ -622,7 +776,7 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
     res.setHeader('Content-Type', 'text/html')
     res.end(req.url === '/job'
       ? '<a href="/apply">Apply now</a>'
-      : '<script>alert("private dialog text")</script><form><input name="first_name"><button type="submit">Submit</button></form>')
+      : '<script>alert("private dialog text")</script><form><input name="first_name"><label>Work history<textarea required></textarea></label><button type="submit">Submit</button></form>')
   })
   board.listen(0, '127.0.0.1')
   await once(board, 'listening')
@@ -630,8 +784,13 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   let task
   const app = await createApp({
     profilePath, launch, aiAssist: true,
-    planner: async () => {
-      assert.equal((await app.runner.pageInventories.get(task.id)).length, 3)
+    planner: async (_fields, context) => {
+      const inventories = await app.runner.pageInventories.get(task.id)
+      assert.deepEqual(JSON.parse(context), { currentPage: inventories.at(-1), earlierPages: inventories.slice(0, -1), pageCopies: task.pageCopies })
+      assert.match(task.pageCopies.at(-1).text, /Work history/)
+      assert.ok(inventories[0].entries.some((entry) => entry.label === 'Apply now'))
+      assert.ok(inventories.at(-1).entries.some((entry) => entry.label === 'Work history'))
+      assert.equal(await app.runner.page.$eval('[name=first_name]', (input) => input.value), '')
       return [{ index: 0, key: 'firstName' }]
     }
   })
@@ -640,6 +799,7 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   await app.runner.start()
   assert.equal(task.status, 'done')
   assert.equal(await app.runner.page.$eval('[name=first_name]', (input) => input.value), 'Jordan')
+  assert.ok(task.pending.some((item) => item.includes('Work history')))
   assert.equal(new URL(app.runner.page.url()).pathname, '/apply')
   assert.ok(app.runner.logs.some((entry) => /Opening the application link/.test(entry.message)))
   assert.ok(app.runner.logs.some((entry) => /dismissing/.test(entry.message)))
@@ -647,7 +807,7 @@ test('AI-assisted tasks dismiss browser dialogs and stop without submitting', as
   assert.ok(!task.actions.some((action) => action.type === 'submit'))
 })
 
-test('workstation API runs a task row and waits for approval before submit', async (t) => {
+test('workstation API finishes preparation and observes manual submission', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-app-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await writeFile(join(dir, 'resume.txt'), 'Sample resume')
@@ -700,16 +860,18 @@ test('workstation API runs a task row and waits for approval before submit', asy
   assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 409)
 
   assert.equal((await call(`/api/tasks/${id}/queue`, 'POST')).status, 202)
-  await until(async () => (await call('/api/state')).body.runner.awaitingApproval === id)
+  await until(async () => (await call(`/api/tasks/${id}`)).body.status === 'done')
   const waiting = (await call(`/api/tasks/${id}`)).body
   assert.deepEqual(waiting.pending, ['phone'])
-  assert.deepEqual(waiting.actions.map((a) => a.status), ['done', 'done', 'done', 'running'])
+  assert.deepEqual(waiting.actions.map((a) => a.status), ['done', 'done', 'done', 'done'])
   const frame = await fetch(base + '/api/frame.jpg')
   assert.equal(frame.headers.get('content-type'), 'image/jpeg')
 
-  assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 200)
-  await until(async () => (await call(`/api/tasks/${id}`)).body.status === 'done')
-  assert.ok((await call('/api/logs')).body.some((l) => /confirmation appeared/.test(l.message)))
+  assert.equal((await call(`/api/tasks/${id}/approve`, 'POST')).status, 409)
+  assert.equal((await call(`/api/tasks/${id}`)).body.submitAttempted, false)
+  await app.runner.page.click('button[type=submit]')
+  await until(async () => (await call(`/api/tasks/${id}`)).body.confirmed)
+  assert.ok((await call('/api/logs')).body.some((l) => /manual submission/.test(l.message)))
 })
 
 test('API rejects foreign hosts and cross-origin writes', async (t) => {
