@@ -121,6 +121,18 @@ const DEDUPE_WINDOW_MS = DEDUPE_WINDOW_DAYS * 86_400_000
 export function urlKey(value) {
   try {
     const url = new URL(value)
+    if (url.protocol === 'https:') {
+      const linkedInId = linkedinPostingId(url.href)
+      if (linkedInId) return `https://www.linkedin.com/jobs/view/${linkedInId}`
+      if (['indeed.com', 'www.indeed.com'].includes(url.hostname) && /^\/viewjob\/?$/i.test(url.pathname)) {
+        const id = url.searchParams.get('jk')
+        if (/^[a-z0-9]{8,64}$/i.test(id ?? '')) return `https://www.indeed.com/viewjob?jk=${id.toLowerCase()}`
+      }
+      if (['dice.com', 'www.dice.com'].includes(url.hostname)) {
+        const id = url.pathname.match(/^\/job-detail\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i)?.[1]
+        if (id) return `https://www.dice.com/job-detail/${id.toLowerCase()}`
+      }
+    }
     for (const name of [...url.searchParams.keys()]) if (TRACKING_PARAM.test(name)) url.searchParams.delete(name)
     url.searchParams.sort()
     url.hash = ''

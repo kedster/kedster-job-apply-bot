@@ -26,7 +26,9 @@ export function jobLinks(anchors, pageUrl) {
     const url = parse(anchor.href, pageUrl)
     if (!url) continue
     const ats = ATS_HOSTS.test(url.hostname)
-    if (!ats && !JOB_PATH.test(url.pathname)) continue
+    const indeedDirect = url.protocol === 'https:' && ['indeed.com', 'www.indeed.com'].includes(url.hostname)
+      && /^\/viewjob\/?$/i.test(url.pathname) && /^[a-z0-9]{8,64}$/i.test(url.searchParams.get('jk') ?? '')
+    if (!ats && !JOB_PATH.test(url.pathname) && !indeedDirect) continue
     if (NOT_JOB.test(url.pathname)) continue
     if (url.hostname === 'my.greenhouse.io' && !JOB_PATH.test(url.pathname)) continue
     if (url.pathname === '/' || url.pathname === new URL(pageUrl).pathname) continue
@@ -139,7 +141,7 @@ export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress =
 const cell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`
 
 export function jobsToCsv(jobs) {
-  return ['url,company,title,location,notes', ...jobs.map((j) => [j.url, j.company, j.title, j.location, j.notes].map(cell).join(','))].join('\n')
+  return ['url,title,company,location,notes', ...jobs.map((j) => [j.url, j.title, j.company, j.location, j.notes].map(cell).join(','))].join('\n')
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

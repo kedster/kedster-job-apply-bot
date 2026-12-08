@@ -16,6 +16,16 @@ import { configuredDiscoveryProxies, createConnectionStrategy, searchPublicPosti
 import { TaskStore } from './tasks.mjs'
 import { fillApplication } from './apply.mjs'
 
+test('board posting URLs use one key across CSV and Kedster imports', () => {
+  const cases = [
+    ['https://www.linkedin.com/jobs/view/engineer-12345/?trk=search', 'https://www.linkedin.com/jobs/view/12345'],
+    ['https://indeed.com/viewjob?jk=AaA01234&from=serp', 'https://www.indeed.com/viewjob?jk=aaa01234'],
+    ['https://dice.com/job-detail/7EA8E69B-3A20-4CAE-B7A7-9FC7D28537A4?campaign=search',
+      'https://www.dice.com/job-detail/7ea8e69b-3a20-4cae-b7a7-9fc7d28537a4']
+  ]
+  for (const [source, canonical] of cases) assert.equal(urlKey(source), urlKey(canonical))
+})
+
 test('Funnel saves import settings, waits for a search session, and imports from the configured source', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'funnel-import-settings-'))
   const profilePath = join(dir, 'profile.json')

@@ -19,6 +19,15 @@ test('jobLinks keeps posting links and drops navigation', () => {
   assert.deepEqual(links.map((l) => l.url), ['https://board.example/jobs/123-engineer', 'https://boards.greenhouse.io/acme/jobs/9'])
 })
 
+test('jobLinks recognizes direct Indeed results while dropping non-posting links', () => {
+  const links = jobLinks([
+    { href: 'https://www.indeed.com/viewjob?jk=aaa01234&from=serp', text: 'Engineer' },
+    { href: 'https://www.indeed.com/rc/clk?jk=bbb01234', text: 'Tracking redirect' },
+    { href: 'https://www.indeed.com/jobs?q=engineer', text: 'Search' }
+  ], 'https://www.indeed.com/jobs?q=engineer')
+  assert.deepEqual(links.map((job) => job.url), ['https://www.indeed.com/viewjob?jk=aaa01234&from=serp'])
+})
+
 test('applyLink prefers external ATS apply links', () => {
   const page = 'https://board.example/jobs/1'
   assert.equal(applyLink([{ href: 'https://boards.greenhouse.io/acme/jobs/9', text: 'Apply now' }], page), 'https://boards.greenhouse.io/acme/jobs/9')
@@ -26,7 +35,9 @@ test('applyLink prefers external ATS apply links', () => {
 })
 
 test('jobsToCsv quotes values', () => {
-  assert.match(jobsToCsv([{ url: 'https://a.b/jobs/1', title: 'He said "hi"' }]), /"He said ""hi"""/)
+  const csv = jobsToCsv([{ url: 'https://a.b/jobs/1', title: 'He said "hi"' }])
+  assert.equal(csv.split('\n')[0], 'url,title,company,location,notes')
+  assert.match(csv, /"He said ""hi"""/)
 })
 
 test('collector CLI displays usage when started without a URL', () => {
