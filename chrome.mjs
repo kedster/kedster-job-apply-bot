@@ -15,12 +15,14 @@ export class ChromeTabs {
 
   get(id) { return this.#tabs.get(id)?.ready }
 
+  forget(id) { this.#tabs.delete(id) }
+
   page(id) {
     const page = this.#tabs.get(id)?.page
     return page && !page.isClosed() ? page : null
   }
 
-  open(id, browser, { restore, initialize } = {}) {
+  #useBrowser(browser) {
     if (this.#browser !== browser) {
       this.#tabs.clear()
       this.#browser = browser
@@ -28,6 +30,19 @@ export class ChromeTabs {
         if (this.#browser === browser) this.#tabs.clear()
       })
     }
+  }
+
+  adopt(id, browser, page) {
+    this.#useBrowser(browser)
+    if (page.isClosed()) return Promise.reject(new Error('The application tab is closed.'))
+    const entry = { page, ready: Promise.resolve(page) }
+    this.#tabs.set(id, entry)
+    page.once('close', () => { if (this.#tabs.get(id) === entry) this.#tabs.delete(id) })
+    return entry.ready
+  }
+
+  open(id, browser, { restore, initialize } = {}) {
+    this.#useBrowser(browser)
     const existing = this.get(id)
     if (existing) return existing
     const entry = {}

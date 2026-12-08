@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { parseGreenhouse } from './greenhouse.mjs'
 import { RECORD_SCHEMA, versionRecord } from './record-schema.mjs'
+import { sameApplication } from './application-entry.mjs'
 
 export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'manual', 'submit']
 export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'paused', 'done', 'failed', 'cancelled', 'operator_filled']
@@ -197,7 +198,7 @@ export class TaskStore extends EventEmitter {
     return created
   }
 
-  async update(id, patch, pageCopies) {
+  async update(id, patch, pageCopies, { preserveApplicationTab = false } = {}) {
     const task = this.get(id)
     if (task.status === 'operator_filled' || task.claimExpiredAt) throw Object.assign(new Error('Resolve the writer review before editing this task.'), { status: 409 })
     if (task.status === 'running' || task.status === 'awaiting_approval') {
@@ -206,7 +207,11 @@ export class TaskStore extends EventEmitter {
     if (patch.title !== undefined) task.title = text(patch.title, 'title', 200)
     if (patch.url !== undefined) {
       const url = assertHttpUrl(patch.url)
-      if (task.url !== url) delete task.pageCopies
+      if (task.url !== url) {
+        delete task.pageCopies
+        // Explicitly invalidate the old tab and legacy claim fallback, without closing it.
+        if (!preserveApplicationTab || !sameApplication(task.url, url)) task.browserTargetId = null
+      }
       if (task.login && new URL(task.url).origin !== new URL(url).origin) {
         await this.forgetLogin?.(task)
         delete task.login

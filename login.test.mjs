@@ -136,15 +136,17 @@ test('Chrome recorder maps both login fields, stays active, and reuses only the 
   await app.runner.looping
   assert.equal(task.status, 'awaiting_approval')
   assert.match(task.attention, /Saved login filled/)
-  assert.equal(await page.$eval('#password', (field) => field.value), credentials.password)
-  assert.equal(page.url(), `${site}/login?open=1`)
+  const updatedPage = app.runner.taskPage(task.id)
+  assert.equal(page.isClosed(), false)
+  assert.equal(await updatedPage.$eval('#password', (field) => field.value), credentials.password)
+  assert.equal(updatedPage.url(), `${site}/login?open=1`)
   const traceFiles = await readdir(join(dir, 'traces'), { recursive: true, withFileTypes: true })
   for (const file of traceFiles.filter((entry) => entry.isFile())) {
     assert.doesNotMatch(await readFile(join(file.parentPath, file.name), 'utf8'), /sample-user|sample-password/)
   }
   assert.doesNotMatch(JSON.stringify(app.runner.logs), /sample-user|sample-password/)
   assert.equal((await post('login', { operation: 'failure', reason: 'credentials' })).status, 200)
-  assert.equal(await page.$eval('#password', (field) => field.value), '')
+  assert.equal(await updatedPage.$eval('#password', (field) => field.value), '')
   assert.equal(task.login.ref, undefined)
   assert.equal(task.error, 'Login credentials did not work.')
   assert.equal((await readdir(join(dir, 'login-vault'))).length, 0)

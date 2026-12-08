@@ -837,7 +837,7 @@ function jobView(job) {
   const handoffs=[...(taskCache.find(task=>task.id===job.taskId)?.handoffHistory??[])].reverse();
   const validation = [...(job.discoverHistory ?? job.discoveryHistory ?? []), ...(job.validation ?? [])].reverse();
   const control = [
-    ['Open Chrome review tab','review-tab'],['Continue discovery','continue-review'],['Recheck readiness','recheck'],
+    ['Open Chrome review tab','review-tab'],['Continue in signed-in tab','continue-review'],['Recheck readiness','recheck'],
     ['Application context','context']
   ];
   return '<section class="screen" data-screen="job">'+header(job.company || 'Job record',job.title,

@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { ChromeTabs, chromeTargetId, connectChrome, releaseChrome } from './chrome.mjs'
 import { browserGate, GATE_MESSAGES } from './browser-gates.mjs'
 import { identifyApplication, sameApplication } from './application-entry.mjs'
+import { matchesOpenPosting } from './discovery.mjs'
 import { ApplicationPacer, fieldPacer } from './pacing.mjs'
 import { draftAnswer, fillApplication } from './apply.mjs'
 import { assistFill, planFields } from './assist.mjs'
@@ -101,6 +102,7 @@ export class Runner extends EventEmitter {
     this.ownsBrowser = Boolean(launch)
     this.taskTabs = new ChromeTabs()
     this.watchedTabs = new WeakSet()
+    this.loginTabWatchers = new WeakSet()
     this.pacer = pacer
     const spaceFields = fieldPacer(fieldDelay)
     this.waitForField = async () => {
@@ -662,13 +664,18 @@ export class Runner extends EventEmitter {
       if (this.#driveIntervention(task)) return
       const browser = await this.#ensureBrowser({ reopen: true })
       if (this.#driveIntervention(task)) return
+      if (task.browserTargetId === null) this.taskTabs.forget(task.id)
+      let restoredApplication = Boolean(handoff?.page || this.taskTabs.page(task.id))
       this.page = handoff?.page ?? await this.taskTabs.open(task.id, browser, {
-        restore: resumeDrive ? async () => {
+        restore: async () => {
           const saved = await this.#restoreClaimedTab(task, browser)
-          if (!saved) throw fail(409, 'The original Chrome tab is unavailable. Check the application before continuing.')
+          if (!saved && resumeDrive) throw fail(409, 'The original Chrome tab is unavailable. Check the application before continuing.')
+          restoredApplication = Boolean(saved)
           return saved
-        } : undefined
+        }
       })
+      await this.#rememberTaskTab(task, this.page)
+      this.resumeOpenActionId = restoredApplication && task.actions[0]?.type === 'open' ? task.actions[0].id : null
       this.pageTaskId = task.id
       this.#emitState()
       if (this.#driveIntervention(task)) return
@@ -775,7 +782,7 @@ export class Runner extends EventEmitter {
         } catch (error) {
           action.status = this.#driveIntervention(task) === 'abort' ? 'pending' :
             error instanceof Handoff && (error.kind === 'manual-step' ||
-            (error.kind !== 'session' && ['open', 'click'].includes(action.type))) ? 'done' :
+            (!['session', 'application-entry'].includes(error.kind) && ['open', 'click'].includes(action.type))) ? 'done' :
             error instanceof Cancelled || error instanceof Handoff ? 'pending' : 'failed'
           action.error = error.message
           throw error
@@ -847,6 +854,7 @@ export class Runner extends EventEmitter {
       await leaseRenewal
       clearTimeout(leaseDeadline)
       this.writerLease = null
+      this.resumeOpenActionId = null
       if (claim) {
         await this.contract.call('claim.release', { tabId: claim.tabId, token: claim.token }).catch(() => {
           this.log('The tab claim could not be released. It will expire automatically.', 'warn')
@@ -894,7 +902,13 @@ export class Runner extends EventEmitter {
         if (new URL(target).origin !== new URL(task.url).origin) {
           throw new Error('open actions must stay on the task URL origin.')
         }
-        const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+        let response
+        if (this.resumeOpenActionId === action.id) {
+          if (!matchesOpenPosting(target, page.url())) {
+            throw new Handoff('application-entry', 'The saved tab is on a different screen. Return to this application in the same Workstation Chrome tab, then choose Continue.')
+          }
+          this.log('Continuing in the existing application screen without reopening the posting.')
+        } else response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30_000 })
         if (task.driveOnly && response && [404, 410].includes(response.status()) && new URL(response.url()).origin === new URL(target).origin) {
           throw new PostingUnavailable(response.status())
         }
@@ -1181,17 +1195,51 @@ export class Runner extends EventEmitter {
     page.once('close', stop)
   }
 
-  async openTaskTab(id, { forLogin = false } = {}) {
+  async #rememberTaskTab(task, page) {
+    const targetId = await chromeTargetId(page)
+    if (task.browserTargetId !== targetId) {
+      task.browserTargetId = targetId
+      await this.store.touch(task)
+    }
+    if (this.loginTabWatchers.has(page)) return
+    this.loginTabWatchers.add(page)
+    page.on('popup', popup => {
+      let adopting = false
+      const canFollow = () => !popup.isClosed() && task.browserTargetId === targetId && this.taskPage(task.id) === page &&
+        this.current?.id !== task.id && task.status !== 'operator_filled' && !task.claimExpiredAt &&
+        !task.prepared && !task.submitAttempted && !task.confirmed
+      const follow = async () => {
+        if (adopting || !canFollow() || !matchesOpenPosting(task.url, popup.url())) return
+        adopting = true
+        try {
+          const popupTargetId = await chromeTargetId(popup)
+          const { claims } = this.contract ? await this.contract.snapshot() : { claims: [] }
+          if (claims.some(claim => claim.tabId === popupTargetId) || !canFollow() || !matchesOpenPosting(task.url, popup.url())) return
+          await this.taskTabs.adopt(task.id, this.browser, popup)
+          const handoff = this.parked.get(task.id)
+          if (handoff?.page === page) handoff.page = popup
+          await this.#rememberTaskTab(task, popup)
+        } catch (error) {
+          this.log(`Could not follow the application tab: ${error.message}`, 'warn', task.id)
+        } finally { adopting = false }
+      }
+      popup.on('framenavigated', frame => { if (frame === popup.mainFrame()) void follow() })
+      void follow()
+    })
+  }
+
+  async openTaskTab(id, { forLogin = false, existingOnly = false } = {}) {
     const task = this.store.get(id)
+    if (task.browserTargetId === null) this.taskTabs.forget(id)
     const existing = this.taskTabs.get(id)
     if (existing) return existing
     const browser = await this.#ensureBrowser({ reopen: true })
-    return this.taskTabs.open(id, browser, {
+    const page = await this.taskTabs.open(id, browser, {
       restore: async () => {
         const page = await this.#restoreClaimedTab(task, browser)
         const expiredReview = task.status === 'operator_filled' || Boolean(task.claimExpiredAt)
         const allowNewLoginTab = forLogin && !expiredReview && !task.submitAttempted && !task.confirmed && !['running', 'awaiting_approval'].includes(task.status)
-        if (!page && !allowNewLoginTab && (expiredReview || task.prepared || task.submitAttempted || task.status === 'awaiting_approval')) {
+        if (!page && (existingOnly || !allowNewLoginTab && (expiredReview || task.prepared || task.submitAttempted || task.status === 'awaiting_approval'))) {
           throw Object.assign(new Error('The original Chrome tab is unavailable. Check Chrome for this application.'), { status: 409 })
         }
         return page
@@ -1201,16 +1249,20 @@ export class Runner extends EventEmitter {
         return tab.goto(task.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
       }
     })
+    await this.#rememberTaskTab(task, page)
+    return page
   }
 
   async #restoreClaimedTab(task, browser) {
-    if (!this.contract || task.status === 'idle') return null
-    const jobId = this.contract.funnel.list().find((job) => job.taskId === task.id)?.id ?? task.id
-    const { claims } = await this.contract.snapshot()
+    if (task.browserTargetId === null) return null
+    const jobId = this.contract?.funnel.list().find((job) => job.taskId === task.id)?.id ?? task.id
+    const { claims } = this.contract ? await this.contract.snapshot() : { claims: [] }
     const claim = claims.findLast((item) => item.jobId === jobId && item.host === new URL(task.url).hostname)
-    if (!claim || claims.findLast((item) => item.tabId === claim.tabId)?.jobId !== jobId) return null
+    const targetId = task.browserTargetId ?? claim?.tabId
+    const owner = targetId && claims.findLast(item => item.tabId === targetId)
+    if (!targetId || owner && owner.jobId !== jobId) return null
     for (const page of await browser.pages()) {
-      if (await chromeTargetId(page).catch(() => null) === claim.tabId) return page
+      if (await chromeTargetId(page).catch(() => null) === targetId) return page
     }
     return null
   }
@@ -1366,6 +1418,7 @@ export class Runner extends EventEmitter {
     await this.login?.close()
     for (const { stop } of this.preparedPages.values()) stop()
     await this.recorder?.close()
+    await this.store.writeTail
     if (this.browser) await releaseChrome(this.browser, this.ownsBrowser).catch(() => {})
     this.browser = null
   }

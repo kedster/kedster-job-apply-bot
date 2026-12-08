@@ -216,6 +216,64 @@ test('expired review cannot replace a missing original tab, including for login'
   }
 })
 
+test('Drive keeps the manually authenticated application screen instead of navigating back to sign-in', async t => {
+  const { create, queue, runner, funnel } = await fixture(t, launchChrome)
+  let visits = 0
+  const server = createServer((request, response) => {
+    if (request.url === '/role') visits++
+    response.setHeader('Content-Type', 'text/html')
+    response.end('<h1>Sign in</h1><input type="password">')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const job = await create(`http://127.0.0.1:${server.address().port}/role`)
+  job.link = { status: 'sign_in' }
+  job.stage = 'Needs Review'
+  const task = await funnel.openLoginTask(job.id)
+  const page = await runner.openTaskTab(task.id, { forLogin: true })
+  await page.evaluate(() => {
+    history.replaceState(null, '', '#application')
+    document.body.innerHTML = '<form data-authenticated><label>Email<input id="email" type="email" required></label><button>Submit</button></form>'
+  })
+  job.link = { status: 'valid' }
+  await funnel.recheck(job.id)
+  await queue(job)
+  await funnel.armDrive(job.id, { tier: 'T1' })
+  runner.startDrive(task.id)
+  await runner.looping
+  assert.equal(visits, 1)
+  assert.ok(await page.$('[data-authenticated]'))
+  assert.equal(await page.$eval('#email', node => node.value), 'candidate@example.test')
+  assert.equal(task.prepared, true)
+})
+
+test('Continue rechecks a mismatched application tab before filling', async t => {
+  const { create, queue, runner, funnel } = await fixture(t, launchChrome)
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html')
+    response.end('<form><label>Email<input id="email" type="email" required></label><button>Submit</button></form>')
+  })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const base = `http://127.0.0.1:${server.address().port}`
+  const job = await create(base + '/role')
+  await queue(job)
+  const task = await funnel.armDrive(job.id, { tier: 'T1' })
+  const page = await runner.openTaskTab(task.id)
+  await page.goto(base + '/different-role')
+  runner.startDrive(task.id); await runner.looping
+  assert.equal(task.status, 'awaiting_approval')
+  assert.equal(task.actions[0].status, 'pending')
+  await runner.approve(task.id); await runner.looping
+  assert.equal(task.actions[0].status, 'pending')
+  assert.equal(await page.$eval('#email', node => node.value), '')
+  await page.goto(task.url)
+  await runner.approve(task.id); await runner.looping
+  assert.equal(task.prepared, true)
+  assert.equal(await page.$eval('#email', node => node.value), 'candidate@example.test')
+})
+
 test('lease loss during sign-in handoff remains operator review and cannot Continue', async (t) => {
   const { create, queue, runner, funnel, contract } = await fixture(t, launchChrome)
   const server = createServer((request, response) => {

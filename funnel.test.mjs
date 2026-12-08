@@ -11,7 +11,7 @@ import { chooseApplicationEntry, identifyApplication, sameApplication } from './
 import { Funnel, MAX_RUN, missingInfo, parseCsv, parseJobsCsv, urlKey } from './funnel.mjs'
 import { searchGreenhouse } from './search.mjs'
 import { createApp } from './server.mjs'
-import { ChromeTabs } from './chrome.mjs'
+import { ChromeTabs, chromeTargetId } from './chrome.mjs'
 import { configuredDiscoveryProxies, createConnectionStrategy, searchPublicPosting } from './connection-strategy.mjs'
 import { TaskStore } from './tasks.mjs'
 import { fillApplication } from './apply.mjs'
@@ -1020,6 +1020,49 @@ test('discovery continues in the signed-in Chrome tab and remembers the successf
   assert.equal(job.discoveryWork.status, 'complete')
 })
 
+test('manual login hands its actual authenticated tab back to Funnel review', async t => {
+  const requests = []
+  const board = createServer((request, response) => {
+    requests.push(request.url)
+    response.setHeader('Content-Type', 'text/html')
+    if (request.url === '/finish-sign-in') {
+      response.writeHead(302, { 'Set-Cookie': 'signed_in=yes; Path=/', Location: '/jobs/engineer' })
+      return response.end()
+    }
+    if (!request.headers.cookie?.includes('signed_in=yes')) {
+      response.statusCode = 401
+      return response.end('<h1>Sign in</h1><input type="password">')
+    }
+    response.end('<h1>Engineer</h1><label>Email<input type="email" required></label>')
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  t.after(() => { board.closeAllConnections(); board.close() })
+  const app = await createApp({ launch })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const origin = `http://127.0.0.1:${board.address().port}`
+  const base = `http://127.0.0.1:${app.server.address().port}`
+  const job = await app.funnel.create({ url: origin + '/jobs/engineer' })
+  await app.funnel.settled()
+  const post = action => fetch(`${base}/api/funnel/jobs/${job.id}/${action}`, { method: 'POST' })
+  assert.equal((await post('focus')).status, 200)
+  const oldReviewTarget = job.reviewTabId
+  const loginResponse = await post('login')
+  assert.equal(loginResponse.status, 200)
+  const task = await loginResponse.json()
+  const loginTab = app.runner.taskPage(task.id)
+  await loginTab.goto(origin + '/finish-sign-in')
+  const currentTarget = await chromeTargetId(loginTab)
+  const before = requests.filter(path => path === '/jobs/engineer').length
+  assert.equal((await post('continue-review')).status, 200)
+  assert.equal(job.reviewTabId, currentTarget)
+  assert.equal(job.link.status, 'valid')
+  assert.equal(requests.filter(path => path === '/jobs/engineer').length, before)
+  assert.ok(oldReviewTarget)
+})
+
 test('bulk revalidation keeps sign-in, access blocks and scheduled cooldowns on hold', async (t) => {
   let requests = 0
   const funnel = new Funnel({ tasks: new TaskStore(), checkLink: async () => { requests++; return { status: 'closed' } } })
@@ -1094,7 +1137,7 @@ test('browser review starts with public HTTP, keeps its tab, and respects a site
   assert.ok(!requests.some((request) => request.path === '/next'))
 })
 
-test('clicking tasks switches Chrome tabs while funnel review keeps its own tab and shares cookies', async (t) => {
+test('clicking tasks switches Chrome tabs while funnel review follows its linked task and shares cookies', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'funnel-owned-tabs-'))
   const profilePath = join(dir, 'profile.json')
   await writeFile(profilePath, JSON.stringify({ values: { email: 'candidate@example.test' } }))
@@ -1133,7 +1176,7 @@ test('clicking tasks switches Chrome tabs while funnel review keeps its own tab 
   assert.equal(await application.$eval('#email', (field) => field.value), 'candidate@example.test')
   assert.equal(await review.$eval('#email', (field) => field.value), '')
   assert.equal((await fetch(`${workstation}/api/funnel/jobs/${job.id}/focus`, { method: 'POST' })).status, 200)
-  assert.equal(await review.evaluate(() => document.visibilityState), 'visible')
+  assert.equal(await application.evaluate(() => document.visibilityState), 'visible')
 
   const other = await app.store.create({ url: `${origin}/other`, actions: [{ type: 'open' }] })
   const ui = await app.runner.browser.newPage()
@@ -1159,7 +1202,7 @@ test('clicking tasks switches Chrome tabs while funnel review keeps its own tab 
     finishSlow()
   }
   assert.equal((await focusSlow).status, 200)
-  assert.equal(await review.evaluate(() => document.visibilityState), 'visible')
+  assert.equal(await application.evaluate(() => document.visibilityState), 'visible')
   app.runner.taskTabs = new ChromeTabs()
   assert.equal((await fetch(`${workstation}/api/tasks/${task.id}/focus`, { method: 'POST' })).status, 200)
   assert.equal(await application.evaluate(() => document.visibilityState), 'visible')

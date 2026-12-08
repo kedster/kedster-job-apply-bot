@@ -180,10 +180,17 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       : null
   }
   const openReviewTab = async (id, { existingOnly = false, reopen = false, initialize } = {}) => {
-    const existing = reviewTabs.get(id)
-    if (existing) return existing
     const job = funnel.get(id)
     const browser = await runner.getBrowser({ reopen })
+    const task = job.taskId && store.list().find(task => task.id === job.taskId)
+    if (task && (task.browserTargetId || runner.taskPage(task.id))) {
+      const page = await runner.openTaskTab(task.id, { existingOnly: true })
+      await reviewTabs.adopt(id, browser, page)
+      await funnel.rememberReviewTab(id, await chromeTargetId(page))
+      return page
+    }
+    const existing = reviewTabs.get(id)
+    if (existing) return existing
     const page = await reviewTabs.open(id, browser, {
       restore: async () => {
         const saved = await findChromePage(browser, job.reviewTabId)
@@ -200,6 +207,9 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   }
   let reviewTail = Promise.resolve()
   const inspectInChrome = (id, url, canContinue = () => true, resumeInTab = false) => {
+    const taskId = funnel.get(id).taskId
+    const task = taskId && store.list().find(task => task.id === taskId)
+    resumeInTab ||= Boolean(task && (task.browserTargetId || runner.taskPage(task.id)))
     const inspection = reviewTail.then(async () => {
       const beforeNavigate = (target) => canContinue() ? rateLimitNotice(target) :
         { status: 'unverified', deferred: true, retryable: true, detail: 'Discovery paused for manual review.' }

@@ -1208,7 +1208,7 @@ export class Funnel extends EventEmitter {
     created.forEach((task, index) => { fresh[index].taskId = task.id })
     for (const [job, task] of reused) {
       Object.assign(task, { submitAttempted: false, confirmed: false })
-      await this.tasks.update(task.id, { url: this.#taskUrl(job), actions: await this.#actions(job, profiles.get(job.id)) }, job.discovery.pages?.map(copyPageText))
+      await this.tasks.update(task.id, { url: this.#taskUrl(job), actions: await this.#actions(job, profiles.get(job.id)) }, job.discovery.pages?.map(copyPageText), { preserveApplicationTab: true })
       if (driveOnly) {
         await this.tasks.setStatus(task, 'idle', { driveOnly: true, driveStartedAt: null, driveEndedAt: null, prepared: false,
           attention: null, pending: [], handoffHistory: [], driveVerified: false, driveBlocked: null, driveDuplicate: false, driveTermination: null,

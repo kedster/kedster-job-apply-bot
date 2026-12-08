@@ -396,7 +396,7 @@ export function extractPosting(html, url, questions = formQuestions(html), inven
   }, url)
 }
 
-function matchesOpenPosting(expected, current) {
+export function matchesOpenPosting(expected, current) {
   if (sameApplication(expected, current)) return true
   if (identifyApplication(expected) || !URL.canParse(current)) return false
   const normalize = (value) => {

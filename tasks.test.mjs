@@ -9,7 +9,7 @@ import puppeteer from 'puppeteer'
 import { createApp } from './server.mjs'
 import { resolveField, RESOLUTION_TIERS } from './resolver.mjs'
 import { Recorder } from './recorder.mjs'
-import { connectChrome, releaseChrome } from './chrome.mjs'
+import { chromeTargetId, connectChrome, releaseChrome } from './chrome.mjs'
 import { browserGate } from './browser-gates.mjs'
 import { ApplicationPacer, fieldPacer } from './pacing.mjs'
 import { fillApplication } from './apply.mjs'
@@ -48,6 +48,71 @@ test('health identifies the running build without opening Chrome or exposing cre
   assert.equal(browserStarts, 0)
 })
 
+test('a manual-login task follows its application popup and restores it after reconnection without a writer claim', { timeout: 30_000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'manual-login-tab-'))
+  const browser = await launch()
+  const site = createServer((request, response) => { response.setHeader('Content-Type', 'text/html'); response.end('<h1>Login entry</h1>') })
+  site.listen(0, '127.0.0.1')
+  await once(site, 'listening')
+  const file = join(dir, 'tasks.json')
+  let store = new TaskStore(file)
+  const task = await store.create({ url: `http://127.0.0.1:${site.address().port}/role`, actions: [{ type: 'open' }] })
+  const reconnect = () => puppeteer.connect({ browserWSEndpoint: browser.wsEndpoint() })
+  let runner = new Runner(store, { launch: reconnect })
+  runner.ownsBrowser = false
+  t.after(async () => {
+    await runner.close()
+    await browser.close()
+    site.closeAllConnections(); await new Promise(resolve => site.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  })
+  const original = await runner.openTaskTab(task.id, { forLogin: true })
+  const parentTargetId = await chromeTargetId(original)
+  await original.evaluate(() => { document.body.innerHTML = '<a id="other" target="_blank" href="/another-role">Different role</a><a id="application" target="_blank" href="/role#application">Open application</a>' })
+  const unrelatedPopup = once(original, 'popup')
+  await original.bringToFront()
+  await original.click('#other')
+  const [other] = await unrelatedPopup
+  await other.waitForFunction(() => location.pathname === '/another-role')
+  assert.equal(runner.taskPage(task.id), original)
+  assert.equal(task.browserTargetId, parentTargetId)
+  task.status = 'operator_filled'
+  task.claimExpiredAt = new Date().toISOString()
+  const expiredPopup = once(original, 'popup')
+  await original.bringToFront()
+  await original.click('#application')
+  const [reviewPopup] = await expiredPopup
+  await reviewPopup.waitForFunction(() => location.hash === '#application')
+  await new Promise(resolve => setTimeout(resolve, 100))
+  assert.equal(runner.taskPage(task.id), original)
+  assert.equal(task.browserTargetId, parentTargetId)
+  task.status = 'idle'
+  delete task.claimExpiredAt
+  const applicationPopup = once(original, 'popup')
+  await original.bringToFront()
+  await original.click('#application')
+  const [application] = await applicationPopup
+  await application.waitForFunction(() => location.hash === '#application')
+  const targetId = await chromeTargetId(application)
+  await application.evaluate(() => { document.body.innerHTML = '<h1 data-authenticated>Application after sign-in</h1>' })
+  await until(() => task.browserTargetId === targetId, 2000)
+  assert.equal(runner.taskPage(task.id), application)
+  await runner.close()
+  store = new TaskStore(file)
+  await store.load()
+  runner = new Runner(store, { launch: reconnect })
+  runner.ownsBrowser = false
+  const before = (await browser.pages()).length
+  const restored = await runner.openTaskTab(task.id, { forLogin: true })
+  assert.equal(await chromeTargetId(restored), targetId)
+  assert.ok(await restored.$('[data-authenticated]'))
+  assert.equal((await browser.pages()).length, before)
+  await store.update(task.id, { url: task.url + '/replacement' })
+  const replacement = await runner.openTaskTab(task.id, { forLogin: true })
+  assert.notEqual(await chromeTargetId(replacement), targetId)
+  assert.equal(restored.isClosed(), false)
+})
+
 test('trace resolver uses ordered tiers and hands label drift to the operator', () => {
   const base = { selector: '#live', tag: 'input', type: 'text', frame: 'main' }
   for (const [index, key] of RESOLUTION_TIERS.entries()) {
@@ -59,6 +124,20 @@ test('trace resolver uses ordered tiers and hands label drift to the operator', 
   assert.equal(resolveField(expected, [current]).resolvedBy, 'operator')
   assert.equal(resolveField(expected, [expected, { ...expected }]).field, null)
   assert.equal(resolveField(expected, [current], current).tier, 1)
+})
+
+test('internal same-job application URL updates preserve a tab while explicit edits invalidate it', async () => {
+  const store = new TaskStore()
+  const url = 'https://jobs.lever.co/example/12345678-1234-1234-1234-123456789abc'
+  const task = await store.create({ url })
+  task.browserTargetId = 'signed-in-tab'
+  await store.update(task.id, { url: url + '/apply' }, undefined, { preserveApplicationTab: true })
+  assert.equal(task.browserTargetId, 'signed-in-tab')
+  await store.update(task.id, { url })
+  assert.equal(task.browserTargetId, null)
+  task.browserTargetId = 'signed-in-tab'
+  await store.update(task.id, { url: url.replace('example', 'another') }, undefined, { preserveApplicationTab: true })
+  assert.equal(task.browserTargetId, null)
 })
 
 const until = async (check, timeout = 20_000) => {
