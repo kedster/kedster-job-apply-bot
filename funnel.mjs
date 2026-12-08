@@ -1265,7 +1265,11 @@ export class Funnel extends EventEmitter {
       return this.#set(job, 'Submitted', 'Confirmed manually.', { attempted: true })
     }
     if (outcome !== 'not_submitted') throw fail(400, 'outcome must be "submitted" or "not_submitted".')
-    if (task) { task.submitAttempted = false; await this.tasks.touch(task) }
+    if (task) {
+      task.submitAttempted = false
+      if (task.status === 'operator_filled') await this.tasks.setStatus(task, 'failed', { claimExpiredAt: null, attention: null })
+      else await this.tasks.touch(task)
+    }
     await this.#set(job, 'Failed', 'Marked as not submitted; safe to retry.', { attempted: false })
     return job
   }
@@ -1285,6 +1289,7 @@ export class Funnel extends EventEmitter {
     let stage
     let reason = null
     switch (task.status) {
+      case 'operator_filled': stage = 'Needs Review'; reason = task.attention; break
       case 'idle':
         if (!task.driveOnly || !['Queued', 'Held'].includes(job.stage)) return false
         stage = 'Queued'; break

@@ -93,6 +93,7 @@ export async function fillApplication(page, job, profile, profilePath, draft = d
       if (field.kind === 'file' && kind === 'file') {
         const path = resolve(dirname(profilePath), value)
         await access(path)
+        signal?.throwIfAborted()
         await element.uploadFile(path)
         await onField('Attached file', field.selector, { path, profileKey: field.profileKey })
         continue

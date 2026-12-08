@@ -70,6 +70,7 @@ export async function typeText(page, element, value, signal, { blur = true } = {
     node.matches('textarea, input:is([type=text], [type=email], [type=tel], [type=url], [type=number], [type=search], [type=password], :not([type]))') &&
     !node.matches(':disabled,[readonly],[aria-readonly=true]') && (!multiline || node.localName === 'textarea'), /[\r\n]/.test(value))
   if (!editable) throw new Error('Could not focus an editable text field.')
+  signal?.throwIfAborted()
   await page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control')
   try {
     await page.keyboard.press('KeyA')
@@ -91,8 +92,9 @@ export async function typeText(page, element, value, signal, { blur = true } = {
 
 const normalizeOption = (label) => label.trim().normalize('NFC').toLowerCase().replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ')
 
-export async function selectAvailableOption(element, value) {
+export async function selectAvailableOption(element, value, signal) {
   if (!await mayAutofill(element)) return false
+  signal?.throwIfAborted()
   return element.evaluate((node, answer) => {
     if (!node.isConnected || !node.matches('select:not([multiple]):not(:disabled)')) return false
     const normalize = (label) => label.trim().normalize('NFC').toLowerCase().replace(/\s+/g, ' ')
@@ -170,6 +172,7 @@ export async function selectComboboxOption(page, element, query, answers, signal
         const { option, label } = selection[0]
         signal?.throwIfAborted()
         if (page.url() !== url || !await mayAutofill(option)) return false
+        signal?.throwIfAborted()
         const clicked = await option.evaluate((node, expected) => {
           if (!node.isConnected || !node.getClientRects().length || node.matches('a,input,[aria-disabled="true"],:disabled') ||
               (node instanceof HTMLButtonElement && node.type !== 'button') ||
@@ -204,7 +207,7 @@ export async function selectComboboxOption(page, element, query, answers, signal
 
 export function selectDropdownAnswer(page, element, kind, profileKey, value, location, signal) {
   signal?.throwIfAborted()
-  if (kind === 'select') return selectAvailableOption(element, value)
+  if (kind === 'select') return selectAvailableOption(element, value, signal)
   const qualifiedCity = profileKey === 'city' && typeof location === 'string' && normalizeOption(location.split(',')[0]) === normalizeOption(value)
   const answers = qualifiedCity ? [location, value] : [value]
   const query = profileKey === 'location' ? value.split(',')[0].trim() : value

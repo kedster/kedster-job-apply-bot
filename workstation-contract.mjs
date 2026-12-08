@@ -6,7 +6,7 @@ import { assertHttpUrl } from './tasks.mjs'
 import { RECORD_SCHEMA, versionRecord, versionRecords } from './record-schema.mjs'
 
 export const CONTRACT_SCHEMA = RECORD_SCHEMA
-const LEASE_MS = 20 * 60_000
+const LEASE_MS = 90_000
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const record = (fields) => ({ schema: CONTRACT_SCHEMA, ...fields })
 const empty = () => record({ claims: [], notifications: [], flagReads: [], files: [] })
@@ -81,6 +81,40 @@ export class WorkstationContract {
 
   async activeClaims() {
     return currentClaims((await this.snapshot()).claims, this.now()).map(({ token, ...claim }) => claim)
+  }
+
+  reapExpiredClaims() {
+    this.reaping ??= this.#recoverExpiredClaims().finally(() => { this.reaping = null })
+    return this.reaping
+  }
+
+  async #recoverExpiredClaims() {
+    const latest = new Map((await this.snapshot()).claims.map((claim) => [claim.tabId, claim]))
+    if (![...latest.values()].some((claim) => claim.recoveryPending || claim.status === 'active' && claim.expiresAt <= this.now())) return 0
+    const pending = await this.#write((data) => {
+      const latest = new Map(data.claims.map((claim) => [claim.tabId, claim]))
+      for (const claim of latest.values()) {
+        if (claim.status !== 'active' || claim.expiresAt > this.now()) continue
+        data.claims.push({ ...claim, status: 'expired', recoveryPending: true, timestamp: new Date(this.now()).toISOString() })
+      }
+      return [...new Map(data.claims.map((claim) => [claim.tabId, claim])).values()]
+        .filter((claim) => claim.status === 'expired' && claim.recoveryPending)
+    })
+    for (const claim of pending) {
+      const job = this.funnel?.list().find((item) => item.id === claim.jobId)
+      const task = this.funnel?.tasks.list().find((item) => item.id === (job?.taskId ?? claim.jobId))
+      if (task && !task.confirmed) {
+        await this.funnel.tasks.setStatus(task, 'operator_filled', {
+          attention: 'Writer claim expired. Review the original Chrome tab before continuing.',
+          claimExpiredAt: claim.timestamp
+        })
+      }
+      await this.#write((data) => {
+        const entry = data.claims.findLast((item) => item.token === claim.token && item.status === 'expired')
+        if (entry) entry.recoveryPending = false
+      })
+    }
+    return pending.length
   }
 
   async #storeBlob(bytes) {
@@ -216,8 +250,16 @@ export class WorkstationContract {
         const jobId = required(input.jobId, 'job id')
         const host = required(input.host, 'host')
         if (input.writer !== 'basic') throw fail(403, 'The extension remains read-only until it passes the shared contract and is enabled.')
+        const job = this.funnel?.list().find((item) => item.id === jobId)
+        const task = this.funnel?.tasks.list().find((item) => item.id === (job?.taskId ?? jobId))
+        if (task?.status === 'operator_filled' || task?.claimExpiredAt) throw fail(409, 'Review this job after its writer claim expired.')
         return this.#write((data) => {
           const active = currentClaims(data.claims, this.now())
+          const unresolved = new Map(data.claims.map((claim) => [claim.tabId, claim]))
+          if ([...unresolved.values()].some((claim) => (claim.jobId === jobId || claim.tabId === tabId) &&
+            (claim.recoveryPending || claim.status === 'active' && claim.expiresAt <= this.now()))) {
+            throw fail(409, 'The previous writer expired. Recover the claim and review this job first.')
+          }
           if (active.some((claim) => claim.tabId === tabId)) throw fail(409, 'This tab already has a writer.')
           if (active.some((claim) => claim.jobId === jobId)) throw fail(409, 'This job already has a writer.')
           const claim = record({ tabId, jobId, host, writer: 'basic', token: randomUUID(), status: 'active',
@@ -226,12 +268,23 @@ export class WorkstationContract {
           return claim
         })
       }
+      case 'claim.renew': {
+        const jobId = required(input.jobId, 'job id')
+        const token = required(input.token, 'claim token')
+        return this.#write((data) => {
+          const lease = currentClaims(data.claims, this.now()).find((claim) => claim.jobId === jobId && claim.token === token)
+          if (!lease) throw fail(409, 'The writer claim expired or belongs to another writer.')
+          const renewed = { ...lease, timestamp: timestamp(), expiresAt: this.now() + LEASE_MS }
+          data.claims.push(renewed)
+          return renewed
+        })
+      }
       case 'claim.release': {
         const tabId = required(input.tabId, 'tab id')
         const token = required(input.token, 'claim token')
         return this.#write((data) => {
           const latest = data.claims.findLast((claim) => claim.tabId === tabId)
-          if (latest?.status !== 'active' || latest.token !== token) throw fail(409, 'The tab claim is missing or belongs to another writer.')
+          if (latest?.status !== 'active' || latest.token !== token || latest.expiresAt <= this.now()) throw fail(409, 'The tab claim expired, is missing, or belongs to another writer.')
           const released = { ...latest, status: 'released', timestamp: timestamp() }
           data.claims.push(released)
           return released

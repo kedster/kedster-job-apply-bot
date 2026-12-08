@@ -410,7 +410,7 @@ export class Runner extends EventEmitter {
         this.#assertOrigin(task)
         const signal = await this.waitForField()
         if (field.tag === 'select') {
-          if (!await selectAvailableOption(element, correction.value)) {
+          if (!await selectAvailableOption(element, correction.value, signal)) {
             pending.push(`Saved option is unavailable for: ${field.label}`)
             continue
           }
@@ -633,6 +633,9 @@ export class Runner extends EventEmitter {
   }
 
   async #runTask(task) {
+    let leaseTimer
+    let leaseDeadline
+    let leaseRenewal = Promise.resolve()
     const handoff = this.parked.get(task.id)
     const resumeDrive = task.driveOnly && task.actions.some((action) => action.status === 'done')
     if (handoff) {
@@ -673,6 +676,36 @@ export class Runner extends EventEmitter {
         const tabId = await chromeTargetId(this.page)
         const jobId = this.contract.funnel.list().find((job) => job.taskId === task.id)?.id ?? task.id
         claim = await this.contract.call('claim.acquire', { tabId, jobId, host: new URL(task.url).hostname, writer: 'basic' })
+        this.writerLease = { claim, error: null }
+        const expire = () => {
+          this.writerLease.error ??= new Error('Writer claim expired before renewal completed.')
+          this.pointerInterrupt.abort()
+        }
+        const scheduleDeadline = () => {
+          clearTimeout(leaseDeadline)
+          leaseDeadline = setTimeout(expire, Math.max(0, this.writerLease.claim.expiresAt - Date.now()))
+          leaseDeadline.unref()
+        }
+        scheduleDeadline()
+        const renew = () => {
+          leaseRenewal = leaseRenewal.then(async () => {
+            if (!this.writerLease || this.writerLease.error) return
+            try {
+              const renewed = await this.contract.call('claim.renew', { jobId, token: claim.token })
+              if (this.writerLease.error || this.writerLease.claim.expiresAt <= Date.now()) {
+                expire()
+                return
+              }
+              this.writerLease.claim = renewed
+              scheduleDeadline()
+            } catch (error) {
+              this.writerLease.error = error
+              this.pointerInterrupt?.abort()
+            }
+          })
+        }
+        leaseTimer = setInterval(renew, 30_000)
+        leaseTimer.unref()
       }
       const page = this.page
       if (trace) {
@@ -768,7 +801,14 @@ export class Runner extends EventEmitter {
       this.log(`Finished "${task.title}"`)
     } catch (error) {
       if (this.#driveIntervention(task) === 'abort') return
-      if (error instanceof Handoff) {
+      if (task.status === 'operator_filled' ||
+          this.writerLease && (this.writerLease.error || this.writerLease.claim.expiresAt <= Date.now()) ||
+          error instanceof Handoff && error.kind === 'claim-expired') {
+        await this.store.setStatus(task, 'operator_filled', {
+          attention: 'Writer claim expired or could not renew. Review the original Chrome tab before continuing.',
+          claimExpiredAt: task.claimExpiredAt ?? new Date().toISOString()
+        })
+      } else if (error instanceof Handoff) {
         if (['error', 'pointer', 'operator-pause', 'manual-step'].includes(error.kind)) await this.#saveReviewCheckpoint(task)
         await this.#park(task, error)
       } else if (error instanceof Cancelled) {
@@ -803,6 +843,10 @@ export class Runner extends EventEmitter {
         }
       }
     } finally {
+      clearInterval(leaseTimer)
+      await leaseRenewal
+      clearTimeout(leaseDeadline)
+      this.writerLease = null
       if (claim) {
         await this.contract.call('claim.release', { tabId: claim.tabId, token: claim.token }).catch(() => {
           this.log('The tab claim could not be released. It will expire automatically.', 'warn')
@@ -978,17 +1022,22 @@ export class Runner extends EventEmitter {
     if (gate) {
       await this.#stopFrames()
       if (gate === 'login' && this.current?.login?.ref && this.current.driveTier !== 'T0' && this.login && !this.pointerMoved) {
-        const filled = await this.login.fill(this.current, this.page, () => this.networkAllowed() && !this.pointerMoved && !this.current?.cancelRequested)
+        const filled = await this.login.fill(this.current, this.page, () => this.networkAllowed() && !this.pointerMoved && !this.current?.cancelRequested &&
+          (!this.writerLease || !this.writerLease.error && this.writerLease.claim.expiresAt > Date.now()))
           .catch(() => 0)
         if (filled) throw new Handoff(gate, 'Saved login filled. Review it and sign in manually in Chrome, then choose Continue.')
       }
       throw new Handoff(gate, GATE_MESSAGES[gate])
     }
     if (this.current) this.login?.release(this.current.id)
+    this.#checkSession()
     this.#interruptOnPointer()
   }
 
   #checkSession() {
+    if (this.writerLease && (this.writerLease.error || this.writerLease.claim.expiresAt <= Date.now())) {
+      throw new Handoff('claim-expired', 'Writer claim expired or could not renew. Review this application in Chrome.')
+    }
     if (!this.networkAllowed()) throw new Handoff('session', 'Search session ended. Start a session, then choose Continue for this task.')
   }
 
@@ -1140,8 +1189,9 @@ export class Runner extends EventEmitter {
     return this.taskTabs.open(id, browser, {
       restore: async () => {
         const page = await this.#restoreClaimedTab(task, browser)
-        const allowNewLoginTab = forLogin && !task.submitAttempted && !task.confirmed && !['running', 'awaiting_approval'].includes(task.status)
-        if (!page && !allowNewLoginTab && (task.prepared || task.submitAttempted || task.status === 'awaiting_approval')) {
+        const expiredReview = task.status === 'operator_filled' || Boolean(task.claimExpiredAt)
+        const allowNewLoginTab = forLogin && !expiredReview && !task.submitAttempted && !task.confirmed && !['running', 'awaiting_approval'].includes(task.status)
+        if (!page && !allowNewLoginTab && (expiredReview || task.prepared || task.submitAttempted || task.status === 'awaiting_approval')) {
           throw Object.assign(new Error('The original Chrome tab is unavailable. Check Chrome for this application.'), { status: 409 })
         }
         return page

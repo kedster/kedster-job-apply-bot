@@ -36,10 +36,18 @@ The Funnel and Drive changes run locally and were verified against fixtures. The
 | --- | --- | --- |
 | Imports and settings | CSV source labels and mapping, Kedster preview and import, persisted scheduling for Kedster, Greenhouse and board URLs, and Data & API settings. The workstation search session gates network imports. `funnel.test.mjs`, `funnel-drive.test.mjs`, `workstation-imports.test.mjs` | Other board APIs and product-wide scheduling remain on their existing roadmap. |
 | Drive and tracking | Queue then Drive, Stop with saved progress, Abort and Park, optional-field Skip, Needs Human, Blocked, Duplicate, host Held and resume, and first-write `submittedAt`. `funnel-drive.test.mjs`, `workstation-ops.test.mjs`; Chrome layout checked at 1024, 1280 and 1920 px. | `Needs Account`, shared `submitted_at` contract verification, canary-gated healing, and watchdog acceptance. Submission remains operator-controlled. |
-| G1 claim foundation | Same-job and same-tab conflicts are rejected for the basic writer. `funnel-drive.test.mjs`, `workstation-contract.mjs` | Shared job-ID lease and client-tab binding, 90-second renewal, expiry reaper to `operator_filled`, and a real second-client contract fixture. The basic writer currently has a 20-minute lease and the extension remains read-only. |
+| G1 claim foundation | Same-job and same-tab conflicts, 90-second leases, token-checked renewal, a 30-second runner heartbeat, and persisted expiry recovery to `operator_filled`. Expired tasks enter Needs Review and reject automatic requeue. `contract.test.mjs`, `funnel-drive.test.mjs` | Shared extension/workstation store and client-tab binding, authenticated extension lease calls, and a real second-client contract fixture. G1 remains OPEN. |
 | G2 and G3 | Fixture coverage for the application and manual confirmation paths. `tasks.test.mjs`, `funnel.test.mjs` | Both live employer checks remain OPEN, in order after G1. |
 
 **Local suite on 2026-12-07:** `demo` 2, `tasks` 35, `funnel` 32, `collector` 6, `contract` 7, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 8. **103 passed** in the serial run of the files listed by `npm test`. The prior 48-test acceptance count remains historical.
+
+### G1 progress — 2026-12-08
+
+The basic workstation now uses 90-second writer leases with token-checked renewal every 30 seconds. Startup recovery and a 15-second reaper persist expired claims before placing their tasks in `operator_filled` / Needs Review. Late runner results, ordinary edits, requeue, and Continue cannot clear that review requirement. The original Chrome tab is required for review; explicit Funnel resolution can authorize a retry.
+
+An absolute expiry deadline aborts pending field writes even when renewal is delayed. Local Chrome regressions cover delayed dropdown writes, renewal failure during sign-in, and a missing original tab. **G1 remains OPEN:** the shared extension/workstation store, client-tab binding, authenticated extension calls, and a real second-client contract fixture remain to be implemented. G2 and G3 have not started.
+
+**Verified 2026-12-08:** `npm test` — `demo` 2, `tasks` 35, `funnel` 32, `collector` 6, `contract` 11, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 12. **111 passed, 0 failed.** Independent review also passed the 23 contract and Drive tests. No Funnel layout changes.
 
 ---
 
@@ -71,7 +79,7 @@ notify  flag.get
 
 Added: `job.list` (the board cannot enumerate without it), `job.update` (nothing wrote field-level edits), `trace.get` (replay was unreachable), `answer.put` (the answer bank was read-only), `claim.renew`.
 
-**Current contract coverage.** These five additions are requirements. `workstation-contract.mjs` still needs their handlers. The existing workstation HTTP routes for listing and editing jobs provide UI functionality while shared contract coverage remains open.
+**Current contract coverage.** `claim.renew` is implemented with token ownership and live-expiry checks. `job.list`, `job.update`, `trace.get`, and `answer.put` still need shared contract handlers. The existing workstation HTTP routes provide listing and editing for the UI.
 
 Rules:
 
@@ -314,7 +322,7 @@ All LATER, unchanged: company dossier and signals, Glassdoor summary, salary ben
 | File input retry-once | SHIPPED | — |
 | Generation never blocks parking | SHIPPED | — |
 | Contract tests | SHIPPED | — |
-| Claim TTL and reaper | **OPEN** | `claim.expires_at` |
+| Claim TTL and reaper | **OPEN** (basic workstation implemented and tested; shared extension integration remains under G1) | `claim.expires_at` |
 | Redaction test | **OPEN** | `trace.redacted_keys[]` |
 | Health endpoint | NEXT | — |
 | Quiet-hours scheduling | NEXT | `schedule.quiet` |

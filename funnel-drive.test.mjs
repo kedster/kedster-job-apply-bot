@@ -124,6 +124,136 @@ test('Stop drains the current step and Abort closes its tab without running the 
   assert.equal(visits.includes('/second'), false)
 })
 
+test('a running Drive renews its writer lease and stops writes when renewal fails', async (t) => {
+  const { create, queue, runner, funnel, contract } = await fixture(t, launchChrome)
+  let respond
+  const requested = new Promise(resolve => { respond = resolve })
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html')
+    if (request.url === '/lease') respond(() => response.end('<label>Email<input id="email" type="email" required></label>'))
+    else response.end('')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const originalInterval = globalThis.setInterval
+  t.mock.method(globalThis, 'setInterval', (callback, ms, ...args) => originalInterval(callback, ms === 30_000 ? 25 : ms, ...args))
+  const call = contract.call.bind(contract)
+  let renewals = 0, failRenewal = false, signalRenewalFailure
+  const failed = new Promise(resolve => { signalRenewalFailure = resolve })
+  t.mock.method(contract, 'call', async (tool, input, options) => {
+    if (tool === 'claim.renew') {
+      renewals++
+      if (failRenewal) { signalRenewalFailure(); throw Object.assign(new Error('Writer lost its lease'), { status: 409 }) }
+    }
+    return call(tool, input, options)
+  })
+  const job = await create(`http://127.0.0.1:${server.address().port}/lease`)
+  await queue(job)
+  const task = await funnel.armDrive(job.id, { tier: 'T1' })
+  runner.startDrive(task.id)
+  const finish = await requested
+  const leaseBefore = (await contract.activeClaims())[0]
+  await new Promise(resolve => setTimeout(resolve, 80))
+  assert.ok(renewals > 0)
+  assert.ok((await contract.activeClaims())[0].expiresAt > leaseBefore.expiresAt)
+  failRenewal = true
+  await failed
+  finish()
+  await runner.looping
+  assert.equal(await runner.taskPage(task.id).$eval('#email', input => input.value), '')
+  assert.equal(task.status, 'operator_filled')
+  assert.match(task.attention, /claim expired/i)
+})
+
+test('an absolute lease deadline blocks a delayed dropdown write before the next heartbeat', async (t) => {
+  const { create, queue, runner, funnel, contract } = await fixture(t, launchChrome)
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html')
+    response.end('<label>Email<select id="email"><option value=""></option><option>candidate@example.test</option></select></label>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const call = contract.call.bind(contract)
+  let deadline
+  t.mock.method(contract, 'call', async (tool, input, options) => {
+    const result = await call(tool, input, options)
+    if (tool === 'claim.acquire') return { ...result, expiresAt: deadline = Date.now() + 2000 }
+    return result
+  })
+  const waitForField = runner.waitForField.bind(runner)
+  let reachedWrite = false
+  runner.waitForField = async () => {
+    const signal = await waitForField()
+    reachedWrite = true
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - Date.now() + 30)))
+    return signal
+  }
+  const job = await create(`http://127.0.0.1:${server.address().port}/deadline`)
+  await queue(job)
+  const task = await funnel.armDrive(job.id, { tier: 'T1' })
+  runner.startDrive(task.id)
+  await runner.looping
+  assert.equal(reachedWrite, true)
+  assert.equal(await runner.taskPage(task.id).$eval('#email', input => input.value), '')
+  assert.equal(task.status, 'operator_filled')
+})
+
+test('expired review cannot replace a missing original tab, including for login', async (t) => {
+  const { runner, tasks } = await fixture(t, launchChrome)
+  const server = createServer((request, response) => response.end('Local application'))
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const task = await tasks.create({ url: `http://127.0.0.1:${server.address().port}/job`, actions: [{ type: 'open' }] })
+  await tasks.setStatus(task, 'operator_filled', { claimExpiredAt: new Date().toISOString() })
+  const browser = await runner.getBrowser()
+  const before = (await browser.pages()).length
+  for (const forLogin of [false, true]) {
+    await assert.rejects(runner.openTaskTab(task.id, { forLogin }), { status: 409 })
+    assert.equal((await browser.pages()).length, before)
+  }
+})
+
+test('lease loss during sign-in handoff remains operator review and cannot Continue', async (t) => {
+  const { create, queue, runner, funnel, contract } = await fixture(t, launchChrome)
+  const server = createServer((request, response) => {
+    response.setHeader('Content-Type', 'text/html')
+    response.end('<label>Password<input type="password"></label>')
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const originalInterval = globalThis.setInterval
+  t.mock.method(globalThis, 'setInterval', (callback, ms, ...args) => originalInterval(callback, ms === 30_000 ? 25 : ms, ...args))
+  const call = contract.call.bind(contract)
+  let failRenewal = false
+  t.mock.method(contract, 'call', async (tool, input, options) => {
+    if (tool === 'claim.renew' && failRenewal) throw new Error('Temporary renewal failure')
+    return call(tool, input, options)
+  })
+  runner.login = {
+    async fill() {
+      const aborted = once(runner.pointerInterrupt.signal, 'abort')
+      failRenewal = true
+      await aborted
+      return 0
+    },
+    release() {}, isPrivate() { return false }, async close() {}
+  }
+  const job = await create(`http://127.0.0.1:${server.address().port}/login`)
+  await queue(job)
+  const task = await funnel.armDrive(job.id, { tier: 'T1' })
+  task.login = { ref: 'fixture-login' }
+  runner.startDrive(task.id)
+  await runner.looping
+  assert.equal(task.status, 'operator_filled')
+  assert.match(task.attention, /claim expired/i)
+  await assert.rejects(runner.approve(task.id), { status: 409 })
+  assert.deepEqual(await contract.activeClaims(), [])
+})
+
 test('T0 records verification only when the visible application matches the captured form', async (t) => {
   const { create, queue, runner, funnel } = await fixture(t, launchChrome)
   const form = '<form><label>Email <input id="email" type="email" required></label><button>Submit</button></form>'

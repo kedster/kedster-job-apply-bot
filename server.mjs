@@ -265,6 +265,11 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     onFlagRead: ({ host, name, value }) => runner.log(`Flag ${name} on ${host} resolved to ${value}.`, 'info', null)
   })
   runner.contract = contract
+  await contract.reapExpiredClaims()
+  const claimReaper = setInterval(() => {
+    contract.reapExpiredClaims().catch((error) => runner.log(`Claim recovery failed: ${error.message}`, 'error', null))
+  }, 15_000)
+  claimReaper.unref()
   importsReady = true
   imports.wake()
   const discoveryPages = (task) => {
@@ -826,6 +831,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   })
 
   const close = async () => {
+    clearInterval(claimReaper)
     for (const client of clients) client.end()
     clients.clear()
     importsReady = false

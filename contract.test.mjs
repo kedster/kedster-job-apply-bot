@@ -12,6 +12,75 @@ import { TaskStore } from './tasks.mjs'
 import { WorkstationContract } from './workstation-contract.mjs'
 import { Recorder } from './recorder.mjs'
 import { createApp } from './server.mjs'
+import { selectAvailableOption } from './browser-fields.mjs'
+
+test('dropdown abort after eligibility lookup prevents a late field write', async () => {
+  const controller = new AbortController()
+  let calls = 0
+  const element = { evaluate: async () => {
+    calls++
+    controller.abort(new Error('Writer lease lost'))
+    return 'Location'
+  } }
+  await assert.rejects(selectAvailableOption(element, 'Remote', controller.signal), /Writer lease lost/)
+  assert.equal(calls, 1)
+})
+
+test('writer leases renew for 90 seconds and reject stale tokens', async () => {
+  let time = 1000
+  const store = new WorkstationContract({ now: () => time })
+  const input = { jobId: 'lease-job', tabId: 'cdp-target', host: 'example.test', writer: 'basic' }
+  const lease = await store.call('claim.acquire', input)
+  assert.equal(lease.expiresAt, time + 90_000)
+  time += 30_000
+  await assert.rejects(store.call('claim.renew', { jobId: input.jobId, token: 'wrong' }), { status: 409 })
+  const renewed = await store.call('claim.renew', { jobId: input.jobId, token: lease.token })
+  assert.equal(renewed.token, lease.token)
+  assert.equal(renewed.expiresAt, time + 90_000)
+  time += 90_000
+  await assert.rejects(store.call('claim.renew', { jobId: input.jobId, token: lease.token }), { status: 409 })
+  await assert.rejects(store.call('claim.release', { tabId: input.tabId, token: lease.token }), { status: 409 })
+})
+
+test('expired persisted leases recover the linked task once and prevent automatic requeue', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'claim-recovery-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let time = Date.now()
+  const tasks = new TaskStore(join(dir, 'tasks.json'))
+  const task = await tasks.create({ url: 'https://example.test/job', actions: [{ type: 'open' }] })
+  const funnel = new Funnel({ tasks })
+  const options = { funnel, file: join(dir, 'claims.json'), now: () => time }
+  const store = new WorkstationContract(options)
+  await store.call('claim.acquire', { jobId: task.id, tabId: 'target', host: 'example.test', writer: 'basic' })
+  time += 90_001
+  const restarted = new WorkstationContract(options)
+  await assert.rejects(restarted.call('claim.acquire', { jobId: 'other-job', tabId: 'target', host: 'example.test', writer: 'basic' }), { status: 409 })
+  await restarted.reapExpiredClaims()
+  assert.equal(task.status, 'operator_filled')
+  assert.match(task.attention, /claim expired/i)
+  assert.deepEqual(await restarted.activeClaims(), [])
+  await assert.rejects(tasks.enqueue(task.id), { status: 409 })
+  await assert.rejects(tasks.update(task.id, { actions: [{ type: 'open' }] }), { status: 409 })
+  await assert.rejects(restarted.call('claim.acquire', { jobId: task.id, tabId: 'other-target', host: 'example.test', writer: 'basic' }), { status: 409 })
+  const updated = task.updatedAt
+  await tasks.setStatus(task, 'awaiting_approval', { attention: 'Late result from the former writer' })
+  assert.equal(task.status, 'operator_filled')
+  assert.match(task.attention, /claim expired/i)
+  await restarted.reapExpiredClaims()
+  assert.equal(task.updatedAt, updated)
+  assert.equal((await restarted.snapshot()).claims.at(-1).status, 'expired')
+})
+
+test('a renewal and expiry sweep serialize without expiring a renewed lease', async () => {
+  let time = 0
+  const store = new WorkstationContract({ now: () => time })
+  const lease = await store.call('claim.acquire', { jobId: 'race-job', tabId: 'target', host: 'example.test', writer: 'basic' })
+  time = 89_000
+  await Promise.all([store.call('claim.renew', { jobId: lease.jobId, token: lease.token }), store.reapExpiredClaims()])
+  time = 91_000
+  await store.reapExpiredClaims()
+  assert.equal((await store.activeClaims()).length, 1)
+})
 
 test('workstation imports Kedster captures once over MCP and discovers them in the background', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'workstation-kedster-import-'))

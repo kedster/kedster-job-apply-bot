@@ -6,7 +6,7 @@ import { parseGreenhouse } from './greenhouse.mjs'
 import { RECORD_SCHEMA, versionRecord } from './record-schema.mjs'
 
 export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'manual', 'submit']
-export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'paused', 'done', 'failed', 'cancelled']
+export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'paused', 'done', 'failed', 'cancelled', 'operator_filled']
 
 export function assertCorrectionEligible(task) {
   const types = task.actions.map((action) => action.type).join(',')
@@ -199,6 +199,7 @@ export class TaskStore extends EventEmitter {
 
   async update(id, patch, pageCopies) {
     const task = this.get(id)
+    if (task.claimExpiredAt) throw Object.assign(new Error('Resolve the expired writer claim before editing this task.'), { status: 409 })
     if (task.status === 'running' || task.status === 'awaiting_approval') {
       throw Object.assign(new Error('Stop the task before editing it.'), { status: 409 })
     }
@@ -255,6 +256,7 @@ export class TaskStore extends EventEmitter {
   /** Mark a task queued and reset any unfinished or failed actions. */
   async enqueue(id) {
     const task = this.get(id)
+    if (task.status === 'operator_filled' || task.claimExpiredAt) throw Object.assign(new Error('Review the expired writer claim in Chrome before retrying.'), { status: 409 })
     if (task.driveOnly) throw Object.assign(new Error('Start this application from Drive in the funnel.'), { status: 409 })
     if (task.status === 'running' || task.status === 'awaiting_approval') return task
     if (task.submitAttempted) throw Object.assign(new Error('Submission may already have occurred. Verify its outcome before retrying.'), { status: 409 })
@@ -283,6 +285,9 @@ export class TaskStore extends EventEmitter {
   }
 
   async setStatus(task, status, extra = {}) {
+    // Expiry recovery must survive late results from the former writer.
+    if (task.status === 'operator_filled' && status !== 'operator_filled' &&
+        extra.claimExpiredAt !== null && extra.confirmed !== true) return
     Object.assign(task, extra, { status, updatedAt: new Date().toISOString() })
     await this.#changed(task)
   }

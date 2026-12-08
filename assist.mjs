@@ -152,6 +152,7 @@ export async function assistFill(page, profile, profilePath, planner = planField
       if (type === 'file') {
         const path = resolve(dirname(profilePath), value)
         await access(path)
+        signal?.throwIfAborted()
         await element.uploadFile(path)
         await onField('Attached file', mapping.key, { path, profileKey: mapping.key })
       } else if (['select', 'combobox'].includes(type)) {
