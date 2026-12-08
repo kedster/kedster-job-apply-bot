@@ -3,6 +3,7 @@ import { defaultDiscover } from './discovery.mjs'
 import { ApplicationPacer } from './pacing.mjs'
 import { Recorder } from './recorder.mjs'
 import { WorkstationContract } from './workstation-contract.mjs'
+import { createClaimGateway } from './claim-gateway.mjs'
 import { WorkstationImports } from './workstation-imports.mjs'
 import { WorkstationOps } from './workstation-ops.mjs'
 import { draftAnswer } from './apply.mjs'
@@ -128,7 +129,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false } = {}) {
+export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims } = {}) {
   let searchSessionActive = !manualSearchSession
   let searchSessionRevision = 0
   const searchSession = () => ({ required: manualSearchSession, active: searchSessionActive, applicationLimit })
@@ -265,6 +266,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     onFlagRead: ({ host, name, value }) => runner.log(`Flag ${name} on ${host} resolved to ${value}.`, 'info', null)
   })
   runner.contract = contract
+  const claimGateway = createClaimGateway({ contract, runner, funnel, ...extensionClaims, available: () => searchSessionActive })
   await contract.reapExpiredClaims()
   const claimReaper = setInterval(() => {
     contract.reapExpiredClaims().catch((error) => runner.log(`Claim recovery failed: ${error.message}`, 'error', null))
@@ -811,6 +813,10 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       const host = request.headers.host ?? ''
       if (!LOCAL_HOSTS.has(host.replace(/:\d+$/, ''))) return send(response, 403, { error: 'Forbidden host.' })
       const origin = request.headers.origin
+      if (request.url === '/api/extension-claims') {
+        if (claimGateway.authorize(request, response)) return
+        return send(response, 200, await claimGateway.call(await readBody(request, 8192)))
+      }
       if (request.url === '/api/login-recorder') {
         if (origin !== LOGIN_EXTENSION) return send(response, 403, { error: 'Open the workstation login recorder extension.' })
         response.setHeader('Access-Control-Allow-Origin', LOGIN_EXTENSION)
@@ -850,6 +856,7 @@ async function main() {
     dataFile: resolve(process.env.DATA_FILE ?? 'data/tasks.json'),
     traceRoot: resolve('traces'),
     profilePath: process.env.PROFILE ?? 'profile.json',
+    extensionClaims: { extensionId: process.env.WORKSTATION_CLAIM_EXTENSION_ID, token: process.env.WORKSTATION_CLAIM_TOKEN },
     reopenBrowser: openWorkstationChrome,
     aiAssist: process.env.AI_ASSIST === '1',
     reportFailure: createFailureReporter(process.env.GITHUB_ERROR_REPORT_REPO),

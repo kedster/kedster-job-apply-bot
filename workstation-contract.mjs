@@ -249,11 +249,15 @@ export class WorkstationContract {
         const tabId = required(input.tabId, 'tab id')
         const jobId = required(input.jobId, 'job id')
         const host = required(input.host, 'host')
-        if (input.writer !== 'basic') throw fail(403, 'The extension remains read-only until it passes the shared contract and is enabled.')
+        const extension = input.writer === 'extension' && options.extensionClientId && options.clientTabId
+        if (input.writer !== 'basic' && !extension) throw fail(403, 'The extension remains read-only until it passes the shared contract and is enabled.')
         const job = this.funnel?.list().find((item) => item.id === jobId)
         const task = this.funnel?.tasks.list().find((item) => item.id === (job?.taskId ?? jobId))
-        if (task?.status === 'operator_filled' || task?.claimExpiredAt) throw fail(409, 'Review this job after its writer claim expired.')
         return this.#write((data) => {
+          if (task?.status === 'operator_filled' || task?.claimExpiredAt) throw fail(409, 'Review this job after its writer claim expired.')
+          if (extension && (this.funnel?.get(jobId).stage !== 'Queued' || options.canAcquire?.() === false)) {
+            throw fail(409, 'This job is no longer queued for an active search session.')
+          }
           const active = currentClaims(data.claims, this.now())
           const unresolved = new Map(data.claims.map((claim) => [claim.tabId, claim]))
           if ([...unresolved.values()].some((claim) => (claim.jobId === jobId || claim.tabId === tabId) &&
@@ -262,7 +266,8 @@ export class WorkstationContract {
           }
           if (active.some((claim) => claim.tabId === tabId)) throw fail(409, 'This tab already has a writer.')
           if (active.some((claim) => claim.jobId === jobId)) throw fail(409, 'This job already has a writer.')
-          const claim = record({ tabId, jobId, host, writer: 'basic', token: randomUUID(), status: 'active',
+          const claim = record({ tabId, jobId, host, writer: input.writer, token: randomUUID(), status: 'active',
+            ...(extension && { extensionClientId: options.extensionClientId, clientTabId: options.clientTabId }),
             timestamp: timestamp(), expiresAt: this.now() + LEASE_MS })
           data.claims.push(claim)
           return claim
@@ -274,6 +279,9 @@ export class WorkstationContract {
         return this.#write((data) => {
           const lease = currentClaims(data.claims, this.now()).find((claim) => claim.jobId === jobId && claim.token === token)
           if (!lease) throw fail(409, 'The writer claim expired or belongs to another writer.')
+          if (lease.extensionClientId !== options.extensionClientId || lease.clientTabId !== options.clientTabId ||
+              input.tabId !== undefined && lease.tabId !== input.tabId) throw fail(409, 'The writer claim belongs to another client binding.')
+          if (lease.extensionClientId && options.canAcquire?.() === false) throw fail(409, 'The search session has ended.')
           const renewed = { ...lease, timestamp: timestamp(), expiresAt: this.now() + LEASE_MS }
           data.claims.push(renewed)
           return renewed
@@ -285,6 +293,8 @@ export class WorkstationContract {
         return this.#write((data) => {
           const latest = data.claims.findLast((claim) => claim.tabId === tabId)
           if (latest?.status !== 'active' || latest.token !== token || latest.expiresAt <= this.now()) throw fail(409, 'The tab claim expired, is missing, or belongs to another writer.')
+          if (latest.extensionClientId !== options.extensionClientId || latest.clientTabId !== options.clientTabId ||
+              input.jobId !== undefined && latest.jobId !== input.jobId) throw fail(409, 'The writer claim belongs to another client binding.')
           const released = { ...latest, status: 'released', timestamp: timestamp() }
           data.claims.push(released)
           return released

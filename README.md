@@ -67,9 +67,19 @@ Open **Trace review** in the task panel to map a drifted field against a live co
 
 ### Basic app store contract
 
-Run `npm run test:contract` to verify the app-side tools in `workstation-contract.mjs`. The existing funnel owns canonical URL dedupe and records the prior posting when the same URL returns after 180 days. The runner claims its Chrome tab before filling and writes claim and notification records to `data/workstation-contract.json`. It records attached file versions, with copies in `data/contract-files/`. Flag reads use `flags.json` at runtime and log the resolved value. Extension claims remain disabled.
+Run `npm run test:contract` to verify the app-side tools and the native Chrome extension claim gateway. The existing funnel owns canonical URL dedupe and records the prior posting when the same URL returns after 180 days. The runner claims its Chrome tab before filling and writes claim and notification records to `data/workstation-contract.json`. Leases last 90 seconds and the runner renews every 30 seconds. Expired claims enter operator review rather than automatic retry. It records attached file versions, with copies in `data/contract-files/`. Flag reads use `flags.json` at runtime and log the resolved value. Extension claims are disabled by default.
 
 On startup the workstation upgrades older funnel records, tasks, actions, saved corrections, and feedback to schema 1. Page captures, pacing history, and local contract history upgrade when first accessed. The migrations preserve IDs, submission history, saved answers, and active limits and claims. Unknown capture sources remain unset. An unsupported schema stops access to that store before it is written.
+
+### Shared extension claim gateway — G1 integration
+
+`POST /api/extension-claims` accepts only `claim.acquire`, `claim.renew`, and `claim.release`. It calls the same store instance as Drive. Enable it only for a migrated client by setting `WORKSTATION_CLAIM_EXTENSION_ID` to its Chrome extension ID and `WORKSTATION_CLAIM_TOKEN` to a separate random credential of at least 32 characters, then restart this app. The credential is separate from the Kedster import token. Leave both unset for the existing Kedster client.
+
+The [extension adapter](extension-claims.mjs) exports `createExtensionClaimClient({endpoint, token, chromeApi?})`. Import it from an extension page or service worker; set `endpoint` to `http://127.0.0.1:3002/api/extension-claims` (or this workstation's port). The extension needs the `debugger` permission and a loopback host permission. The adapter uses `chrome.debugger.getTargets()` to map a numeric Chrome tab ID to the CDP target ID; it never attaches a debugger. Only the configured extension origin and bearer credential can call the gateway. Redirects and remote credential destinations are rejected.
+
+Call `acquire(jobId, chromeTabId)` only for a job already Queued in the Funnel and its live posting/application tab. It returns a lease bound to that job, target, extension, and Chrome tab. Use `renew(lease)` and `release(lease)` with the returned lease; a different binding or stale token is rejected. These are claim primitives, not a field writer: a consuming writer must renew every 30 seconds, enforce the absolute `expiresAt` deadline at each write, and stop for operator review if renewal fails. Release remains available after the search session ends.
+
+`node --test claim-gateway.test.mjs` installs an extension in temporary Chrome and proves exclusion in both directions, renewal/release ownership, competing acquisitions, and untouched form fields. **G1 remains open:** the separately deployed Kedster extension still calls its own two-minute tab-claim store. It must switch to this gateway and add its renewal/expiry lifecycle before end-to-end shared ownership can be accepted. The temporary fixture does not change the installed extension or its service.
 
 ### Import browser bookmarks from Kedster
 
