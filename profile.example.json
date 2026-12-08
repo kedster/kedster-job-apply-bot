@@ -8,7 +8,8 @@
   },
   "resumes": [
     { "id": "data", "label": "Data roles", "path": "private/data-resume.pdf", "titleKeywords": ["data engineer", "analyst"] },
-    { "id": "systems", "label": "Systems roles", "path": "private/systems-resume.pdf", "titleKeywords": ["systems engineer"] }
+    { "id": "systems", "label": "Systems roles", "path": "private/systems-resume.pdf", "titleKeywords": ["systems engineer"],
+      "draftingFacts": "I automated system health checks and documented the on-call response process." }
   ],
   "draftingFacts": "I wrote internal reporting tools using JavaScript and automated weekly CSV exports.",
   "jobSearch": {

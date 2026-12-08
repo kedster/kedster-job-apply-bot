@@ -3,9 +3,10 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { parseGreenhouse } from './greenhouse.mjs'
+import { RECORD_SCHEMA, versionRecord } from './record-schema.mjs'
 
-export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'submit']
-export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'done', 'failed', 'cancelled']
+export const ACTION_TYPES = ['open', 'fill', 'click', 'type', 'wait', 'screenshot', 'manual', 'submit']
+export const TASK_STATUSES = ['idle', 'queued', 'running', 'awaiting_approval', 'paused', 'done', 'failed', 'cancelled']
 
 export function assertCorrectionEligible(task) {
   const types = task.actions.map((action) => action.type).join(',')
@@ -39,9 +40,10 @@ export function normalizeAction(raw) {
   if (!raw || typeof raw !== 'object') throw new Error('Each action must be an object.')
   const { type } = raw
   if (!ACTION_TYPES.includes(type)) throw new Error(`Unknown action type. Use one of: ${ACTION_TYPES.join(', ')}.`)
-  const action = { id: randomUUID(), type, status: 'pending' }
+  const action = { schema: RECORD_SCHEMA, id: randomUUID(), type, status: 'pending' }
   if (type === 'open') action.url = raw.url === undefined ? undefined : assertHttpUrl(raw.url)
   if (type === 'click') action.selector = text(raw.selector, 'selector', 500)
+  if (type === 'manual') action.message = text(typeof raw.message === 'string' ? raw.message.trim() : '', 'Manual step', 500)
   if (type === 'type') {
     action.selector = text(raw.selector, 'selector', 500)
     action.value = text(raw.value, 'value', 5000)
@@ -87,14 +89,35 @@ export class TaskStore extends EventEmitter {
 
   async load() {
     if (!this.file) return
+    let saved
     try {
-      this.tasks = JSON.parse(await readFile(this.file, 'utf8'))
+      saved = JSON.parse(await readFile(this.file, 'utf8'))
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error
+      if (error.code === 'ENOENT') return
+      throw error
     }
-    // A restart cannot resume a browser session; return interrupted work to the queue.
+    if (!Array.isArray(saved)) throw new Error('Invalid task store.')
+    let changed = false
+    this.tasks = saved.map((record) => {
+      const task = versionRecord(record, 'task')
+      if (!Array.isArray(task.actions)) throw new Error('Invalid task actions.')
+      const actions = task.actions.map((action) => versionRecord(action, 'task action'))
+      if (task === record && actions.every((action, index) => action === task.actions[index])) return task
+      changed = true
+      return { ...task, actions }
+    })
+    // A restart never authorizes a new Drive. Preserve its completed actions for review.
     for (const task of this.tasks) {
-      if (task.status === 'running' || task.status === 'awaiting_approval') {
+      if (task.driveOnly && ['queued', 'running', 'awaiting_approval'].includes(task.status) && !task.submitAttempted) {
+        changed = true
+        const needsReview = task.status === 'awaiting_approval' || task.prepared
+        const now = new Date().toISOString()
+        Object.assign(task, { status: needsReview ? 'cancelled' : 'paused', driveEndedAt: now, updatedAt: now,
+          attention: needsReview ? 'The session ended while this application needed your review. Check the original Chrome tab.' :
+            'The session ended. Choose Drive to continue from the last completed step.' })
+        for (const action of task.actions) if (action.status === 'running') action.status = 'pending'
+      } else if (task.status === 'running' || task.status === 'awaiting_approval') {
+        changed = true
         if (task.submitAttempted) {
           // Submit may already have gone through; never rerun it automatically.
           task.status = 'failed'
@@ -105,6 +128,7 @@ export class TaskStore extends EventEmitter {
         }
       }
     }
+    if (changed) await this.save()
   }
 
   async save() {
@@ -139,6 +163,7 @@ export class TaskStore extends EventEmitter {
     const rawActions = actions ?? defaultActions(safeUrl)
     if (!Array.isArray(rawActions) || rawActions.length > 50) throw new Error('actions must be an array of up to 50 items.')
     const task = {
+      schema: RECORD_SCHEMA,
       id: randomUUID(),
       url: safeUrl,
       title: typeof title === 'string' && title.trim() ? title.trim().slice(0, 200) : new URL(safeUrl).hostname,
@@ -163,8 +188,9 @@ export class TaskStore extends EventEmitter {
   }
 
   /** Create many tasks with one save; validates everything before adding any. */
-  async createBatch(inputs, pageCopies = []) {
+  async createBatch(inputs, pageCopies = [], { driveOnly = false } = {}) {
     const created = inputs.map((input, index) => this.#build(input, pageCopies[index]))
+    if (driveOnly) for (const task of created) task.driveOnly = true
     this.tasks.push(...created)
     for (const task of created) this.emit('change', task)
     await this.save()
@@ -180,6 +206,10 @@ export class TaskStore extends EventEmitter {
     if (patch.url !== undefined) {
       const url = assertHttpUrl(patch.url)
       if (task.url !== url) delete task.pageCopies
+      if (task.login && new URL(task.url).origin !== new URL(url).origin) {
+        await this.forgetLogin?.(task)
+        delete task.login
+      }
       task.url = url
     }
     if (pageCopies?.length) {
@@ -203,14 +233,29 @@ export class TaskStore extends EventEmitter {
     if (task.status === 'running' || task.status === 'awaiting_approval') {
       throw Object.assign(new Error('Stop the task before deleting it.'), { status: 409 })
     }
+    await this.forgetLogin?.(task)
     this.tasks = this.tasks.filter((candidate) => candidate !== task)
     this.emit('change', { id, removed: true })
     await this.save()
   }
 
+  async rememberManualStep(id, message) {
+    const task = this.get(id)
+    if (task.status !== 'awaiting_approval' || task.actions.length >= 50) {
+      throw Object.assign(new Error('Pause the task to record a manual step. A task can hold up to 50 actions.'), { status: 409 })
+    }
+    const action = normalizeAction({ type: 'manual', message })
+    action.status = 'done'
+    const next = task.actions.findIndex((item) => item.status !== 'done')
+    task.actions.splice(next < 0 ? task.actions.length : next, 0, action)
+    await this.#changed(task)
+    return task
+  }
+
   /** Mark a task queued and reset any unfinished or failed actions. */
   async enqueue(id) {
     const task = this.get(id)
+    if (task.driveOnly) throw Object.assign(new Error('Start this application from Drive in the funnel.'), { status: 409 })
     if (task.status === 'running' || task.status === 'awaiting_approval') return task
     if (task.submitAttempted) throw Object.assign(new Error('Submission may already have occurred. Verify its outcome before retrying.'), { status: 409 })
     for (const action of task.actions) { action.status = 'pending'; delete action.error }
@@ -223,6 +268,7 @@ export class TaskStore extends EventEmitter {
 
   async queueCorrection(id, correction) {
     const task = this.get(id)
+    if (task.driveOnly) throw Object.assign(new Error('Review corrections in the application tab.'), { status: 409 })
     assertCorrectionEligible(task)
     const corrections = task.corrections ?? []
     if (!Array.isArray(corrections)) throw new Error('Invalid task corrections.')

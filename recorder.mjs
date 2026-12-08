@@ -42,6 +42,8 @@ function installCapture(binding) {
       if (!event.isTrusted) return
       const node = event.composedPath().find((target) => target instanceof Element)
       if (!node) return
+      if (node.matches('input[autocomplete="username"],input[type="password"],input[autocomplete="one-time-code"]') ||
+          [...document.querySelectorAll('input[type="password"],input[autocomplete="one-time-code"]')].some((field) => field.getClientRects().length)) return
       const selector = describe(node)
       const input = node.matches('input,textarea,select,[contenteditable],[role="combobox"]')
       const eventType = type === 'focusin' ? 'focus' : type === 'change' && node.type === 'file' ? 'file'
@@ -151,7 +153,7 @@ export class Recorder {
     run.page = page
     const binding = '__applicationTrace_' + run.meta.id.replaceAll('-', '')
     await page.exposeFunction(binding, (entry) => {
-      if (this.runs.get(task.id) !== run || !run.meta.active) return
+      if (this.runs.get(task.id) !== run || !run.meta.active || this.isPrivate?.(task.id)) return
       const resolvedBy = Object.values(run.fieldPlan).find((item) => item.expected.selector === entry?.selector)?.resolvedBy
       this.record(task.id, { ...entry, resolvedBy }, run.source ?? 'operator')
       if (entry?.event === 'submit') {
@@ -203,7 +205,7 @@ export class Recorder {
 
   async snapshot(taskId) {
     const run = this.runs.get(taskId)
-    if (!run?.page || run.page.isClosed()) return
+    if (!run?.page || run.page.isClosed() || this.isPrivate?.(taskId)) return
     const index = ++run.snapshots
     const frames = run.page.frames()
     await Promise.all(frames.map(async (frame, offset) => {

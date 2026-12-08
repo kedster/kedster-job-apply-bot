@@ -1,0 +1,2623 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>FUNNEL — Application pipeline</title>
+<style>
+:root {
+  color-scheme: dark;
+  --ground:#0B0D10; --panel:#10141A; --raised:#151A21; --line:#1E242C;
+  --text:#C9D1DA; --muted:#7A8695; --dim:#4C5563; --blue:#5B8DEF;
+  --rail:56px; --pad:12px; --mono:ui-monospace,SFMono-Regular,Consolas,monospace;
+  font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+:root[data-theme=light] {
+  color-scheme:light;
+  --ground:#EFF2F6; --panel:#F8FAFC; --raised:#FFF; --line:#D9E0E9;
+  --text:#202C39; --muted:#526071; --dim:#687587; --blue:#315FB1;
+}
+:root[data-density=compact] { --pad:8px; }
+*,*::before,*::after { box-sizing:border-box; }
+* { scrollbar-color:#2A323C transparent; scrollbar-width:thin; }
+*::-webkit-scrollbar { width:8px; height:8px; }
+*::-webkit-scrollbar-thumb { background:#2A323C; border-radius:4px; }
+body { margin:0; background:var(--ground); color:var(--text); }
+button,input,textarea { font:inherit; color:inherit; }
+button,input,textarea,.control { background:var(--raised); border:1px solid var(--line); border-radius:4px; min-width:0; }
+button,.control { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-height:32px; padding:4px 8px; text-decoration:none; cursor:pointer; }
+button:hover,.control:hover { border-color:var(--muted); color:var(--text); }
+button:disabled { cursor:default; opacity:.48; }
+button.primary,.control.primary { color:#E6EEFF; background:#253A60; border-color:#395584; }
+button.danger { color:#F85149; }
+button.ghost { background:transparent; border-color:transparent; }
+a { color:var(--blue); text-decoration:none; }
+a:hover { text-decoration:underline; }
+:focus { outline:none; }
+:focus-visible { border-color:var(--accent,var(--blue)); outline:1px solid var(--accent,var(--blue)); outline-offset:2px; }
+input,textarea { padding:8px 12px; width:100%; }
+textarea { resize:vertical; min-height:92px; }
+h1,h2,h3,p { margin:0; }
+h1 { font-size:26px; line-height:1.16; font-weight:680; letter-spacing:-.035em; }
+h2,h3 { font-size:13px; font-weight:650; }
+hr { border:0; border-top:1px solid var(--line); margin:12px 0; }
+svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.55; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+.mono,.url,.time { font-family:var(--mono); font-size:11.5px; }
+.muted { color:var(--muted); }
+.dim { color:var(--dim); }
+.label { color:var(--muted); font-size:10px; font-weight:650; letter-spacing:.08em; text-transform:uppercase; }
+.row,.actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; min-width:0; }
+.actions { gap:4px; }
+.split { justify-content:space-between; }
+.stack { display:grid; gap:12px; min-width:0; }
+.icon-button { width:28px; min-height:28px; padding:4px; }
+.grow { flex:1; min-width:0; }
+.empty { color:var(--muted); padding:16px; overflow-wrap:anywhere; }
+.break { overflow-wrap:anywhere; }
+[hidden] { display:none !important; }
+.rail {
+  position:fixed; z-index:4; inset:0 auto 0 0; width:var(--rail); display:flex; flex-direction:column;
+  align-items:stretch; background:var(--panel); border-right:1px solid var(--line); overflow:auto;
+}
+.brand { height:56px; flex:none; display:grid; place-items:center; border-bottom:1px solid var(--line); color:#8BAAF3; }
+.brand svg { width:25px; height:25px; }
+.nav-group { display:grid; gap:4px; padding:8px 0; }
+.nav-bottom { margin-top:auto; border-top:1px solid var(--line); }
+.nav-item { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:48px; padding:4px 2px; margin:0; border:0; border-left:2px solid transparent; border-radius:0; background:none; color:var(--muted); font-size:10px; line-height:1; text-align:center; }
+.nav-item:hover { background:var(--raised); text-decoration:none; }
+.nav-item.active { border-left-color:var(--blue); background:var(--raised); color:var(--text); }
+.nav-item svg { opacity:.78; }
+.nav-item.active svg { opacity:1; color:#8BAAF3; }
+.nav-item:focus-visible { outline-offset:-3px; }
+#app { margin-left:var(--rail); height:100dvh; min-width:0; }
+.screen { height:100%; min-width:0; display:flex; flex-direction:column; overflow:hidden; }
+.page-head { padding:16px 24px; flex:none; background:var(--panel); border-bottom:1px solid var(--line); }
+.heading { display:flex; align-items:center; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.heading h1 { margin-top:4px; }
+.head-meta { align-self:end; color:var(--muted); }
+.board-tools { padding:12px 24px; flex:none; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; border-bottom:1px solid var(--line); }
+.board-tools > .row:first-child { flex:1 1 auto; }
+.search { display:flex; position:relative; align-items:center; flex:0 1 240px; width:240px; max-width:100%; min-width:min(160px,100%); }
+.search svg { position:absolute; left:8px; color:var(--muted); pointer-events:none; }
+.search input { padding-left:32px; }
+.search kbd { position:absolute; right:8px; color:var(--muted); pointer-events:none; }
+.search input { padding-right:24px; }
+kbd { display:inline-block; min-width:16px; text-align:center; font:11.5px var(--mono); background:var(--raised); border:1px solid var(--line); border-radius:4px; padding:2px 4px; }
+.select-wrap { position:relative; min-width:0; }
+.select-wrap > button { justify-content:space-between; width:100%; text-align:left; }
+.select-pop { position:absolute; z-index:5; inset:calc(100% + 4px) 0 auto; min-width:max(100%,145px); max-height:240px; overflow:auto; margin:0; padding:4px; background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+.select-pop button { width:100%; justify-content:flex-start; background:transparent; text-align:left; }
+.select-pop [aria-selected=true] { color:var(--blue); }
+.toggle { justify-content:flex-start; }
+.toggle-mark { width:16px; height:16px; border:1px solid var(--muted); border-radius:4px; display:grid; place-items:center; }
+.toggle-mark svg { width:12px; height:12px; }
+[aria-checked=true] .toggle-mark { border-color:var(--blue); color:var(--blue); }
+.bulk { padding:8px 24px; background:var(--panel); border-bottom:1px solid var(--line); }
+.notice { position:fixed; right:16px; bottom:16px; z-index:9; max-width:min(450px,calc(100% - 80px)); padding:8px 12px; background:var(--raised); border:1px solid var(--blue); border-radius:6px; overflow-wrap:anywhere; }
+.board-body { flex:1; min-height:0; display:flex; min-width:0; }
+.board { display:flex; gap:12px; flex:1; min-width:0; overflow:auto hidden; padding:16px 24px; scroll-snap-type:x proximity; scroll-padding-inline:24px; }
+.lane { flex:0 0 340px; min-width:0; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:6px; scroll-snap-align:start; }
+.lane[data-drop=true] { outline:1px solid var(--accent); }
+.lane-head { position:sticky; top:0; flex:none; display:flex; min-height:48px; gap:8px; align-items:center; padding:8px 12px; border-bottom:1px solid var(--line); }
+.lane-head h2 { flex:1; }
+.accent-bar { width:3px; height:16px; border-radius:4px; flex:none; background:var(--accent); }
+.count { display:inline-flex; align-items:center; justify-content:center; min-width:24px; padding:2px 4px; border:1px solid var(--line); border-radius:4px; color:var(--muted); font:11.5px var(--mono); }
+.lane-body { overflow:auto; flex:1; min-height:0; padding:8px; display:grid; grid-auto-rows:max-content; gap:8px; align-content:start; }
+.lane-foot { flex:none; padding:8px 12px; min-height:36px; color:var(--muted); border-top:1px solid var(--line); font-size:11.5px; }
+.board-alert { flex:none; padding:8px 24px; margin:0; border-bottom:1px solid var(--line); background:var(--panel); }
+.board-alert ul { max-height:144px; margin:0; padding-left:20px; overflow:auto; }
+.drop-zone { border:1px dashed var(--line); border-radius:6px; padding:16px 8px; text-align:center; color:var(--muted); }
+.exception-group { flex:none; display:flex; gap:12px; }
+.exception-group .lane { opacity:.84; }
+.exception-group .lane:hover,.exception-group .lane:focus-within { opacity:1; }
+.exception-toggle,.collapsed-lane { flex:0 0 44px; display:flex; flex-direction:column; justify-content:flex-start; padding:12px 4px; white-space:nowrap; min-width:44px; gap:8px; }
+.exception-toggle span.name,.collapsed-lane .name { writing-mode:vertical-rl; transform:rotate(180deg); }
+.focus-board { padding:12px; scroll-padding-inline:12px; gap:4px; }
+.focus-board .lane[data-focused=true] { flex:0 0 70%; }
+.focus-board .lane-body { grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); }
+.focus-board .lane-body:has(> :nth-child(3)) { grid-template-columns:repeat(auto-fill,minmax(max(min(100%,320px),calc((100% - 16px) / 3)),1fr)); }
+.focus-board .drop-zone { grid-column:1/-1; }
+.card { min-width:0; display:grid; gap:8px; align-content:start; min-height:132px; padding:var(--pad); border:1px solid var(--line); background:var(--raised); border-radius:6px; }
+.card[data-selected=true],.card[data-current=true] { border-color:var(--accent); }
+.card[data-dragging=true] { translate:0 -2px; }
+.card-top { display:flex; gap:4px; align-items:center; min-width:0; }
+.card-top .grow { text-align:right; }
+.select-card { border:0; padding:4px; min-height:22px; min-width:22px; background:none; }
+.dot { display:inline-block; flex:none; width:8px; height:8px; border-radius:50%; background:var(--accent,var(--dim)); }
+.pill { display:inline-flex; align-items:center; gap:4px; padding:2px 4px; max-width:100%; border:1px solid color-mix(in srgb,var(--accent) 58%,var(--line)); border-radius:4px; background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--accent); font-size:10px; text-transform:uppercase; white-space:nowrap; }
+.link-badge { color:var(--muted); font-size:10px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.card h3 { font-size:15px; line-height:1.35; letter-spacing:-.015em; }
+.company { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12px; font-weight:600; }
+.title-clamp,.url-clamp { display:-webkit-box; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+.title-clamp { -webkit-line-clamp:3; }
+.url-clamp { -webkit-line-clamp:2; }
+.card h3 a { color:var(--text); }
+.card .url { color:var(--muted); overflow-wrap:anywhere; }
+.chips { display:flex; flex-wrap:wrap; gap:6px; }
+.chip { display:inline-block; padding:2px 4px; border:1px solid var(--line); border-radius:4px; color:var(--muted); font-size:11px; overflow-wrap:anywhere; }
+.card .actions { padding-top:4px; }
+.card .actions button,.card .actions .control { font-size:11px; min-height:26px; padding:4px; }
+.card .actions svg { width:12px; height:12px; }
+.card-foot { border-top:1px solid var(--line); padding-top:4px; }
+.fields-toggle { color:var(--muted); font-size:11.5px; padding:2px 0; min-height:24px; }
+.fields-toggle svg { width:12px; height:12px; }
+.fields { display:grid; gap:4px; }
+.field { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 8px; align-items:center; border-top:1px solid var(--line); padding:8px 0; }
+.field .value { grid-column:1/-1; overflow-wrap:anywhere; }
+.card .reason { color:#D9A227; font-size:11.5px; overflow-wrap:anywhere; }
+.tier-badge { display:inline-flex; align-items:center; padding:2px 4px; background:var(--panel); border-left:2px solid #7A8695; color:var(--text); font:10px/1.45 var(--mono); letter-spacing:.04em; white-space:nowrap; }
+.tier-badge[data-tier="1"],.tier-badge[data-tier="2"] { border-left-color:#A78BFA; }
+.tier-badge[data-tier="3"] { border-left-color:#22C55E; }
+.run-chip { gap:8px; }
+.run-thumb { width:96px; max-width:100%; height:auto; border:1px solid var(--line); border-radius:4px; }
+.claim-badge { display:inline-flex; align-items:center; gap:4px; color:var(--muted); }
+.claim-badge svg { width:12px; height:12px; }
+.inspector { flex:0 0 380px; padding:16px; overflow:auto; background:var(--panel); border-left:1px solid var(--line); }
+.content { flex:1; min-height:0; overflow:auto; padding:16px 24px 24px; }
+.page-width { width:min(100%,980px); margin-inline:auto; }
+.job-layout { display:grid; grid-template-columns:minmax(0,62fr) minmax(0,38fr); gap:16px; max-width:1450px; margin-inline:auto; }
+.panel { min-width:0; border:1px solid var(--line); border-radius:6px; background:var(--panel); padding:16px; }
+.panel .label { margin-bottom:4px; }
+.field-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.field-grid .wide { grid-column:1/-1; }
+label.entry,.entry { display:grid; gap:4px; align-content:start; min-width:0; }
+.entry > span:first-child { color:var(--muted); }
+.record-url,.posting { overflow-wrap:anywhere; white-space:pre-wrap; }
+.timeline { list-style:none; padding:0; margin:0; }
+.timeline li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; padding:8px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.drop-upload { border:1px dashed var(--muted); background:var(--raised); border-radius:6px; min-height:92px; display:flex; align-items:center; justify-content:center; gap:8px; padding:16px; color:var(--muted); }
+.drop-upload.over { outline:1px solid var(--blue); }
+.table-scroll { overflow:auto; }
+table { width:100%; border-collapse:collapse; text-align:left; }
+th,td { padding:8px; border-bottom:1px solid var(--line); min-width:84px; overflow-wrap:anywhere; }
+th { color:var(--muted); font-size:11px; font-weight:600; }
+.results { display:grid; gap:8px; }
+.results .card { min-height:auto; grid-template-columns:minmax(0,1fr) auto; align-items:center; }
+.results .card-top { justify-content:space-between; }
+.result-info { display:grid; gap:4px; min-width:0; }
+dialog { width:min(600px,calc(100% - 80px)); max-height:calc(100dvh - 32px); padding:0; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:6px; }
+dialog::backdrop { background:#06080ACC; }
+.dialog-head,.dialog-body { padding:16px; }
+.dialog-head { border-bottom:1px solid var(--line); }
+.dialog-head h2 { font-size:16px; }
+.dialog-body { overflow:auto; }
+.settings-tabs { border-bottom:1px solid var(--line); padding-bottom:8px; }
+.settings-tabs [aria-current=page] { border-color:var(--blue); }
+.drive { --accent:#A371F7; }
+.drive .page-head { padding:12px 16px; }
+.drive .page-head h1 { font-size:18px; margin:0; overflow-wrap:anywhere; }
+.drive-body { display:grid; grid-template-columns:220px minmax(0,1fr) 320px; flex:1; min-height:0; }
+.drive[data-theater=true] .drive-body { grid-template-columns:minmax(0,1fr); }
+.drive[data-theater=true] .drive-side { display:none; }
+.drive-side { min-width:0; overflow:auto; padding:12px; background:var(--panel); border-right:1px solid var(--line); }
+.run-panel { border-right:0; border-left:1px solid var(--line); }
+.drive-center { min-width:0; min-height:0; overflow:auto; display:grid; grid-template-rows:auto auto auto; align-content:start; gap:8px; padding:12px; }
+.stage { position:relative; width:100%; max-height:calc(100dvh - 220px); aspect-ratio:16/10; border:1px solid var(--line); background:#06080A; margin:auto; display:grid; place-items:center; overflow:hidden; }
+.stage.awaiting { border-color:#D9A227; }
+.stage.escalated { border-color:#EF4444; }
+.stage canvas { width:100%; height:100%; object-fit:contain; display:block; min-height:0; }
+.stage-empty { position:absolute; inset:0; display:grid; align-content:center; justify-items:center; gap:8px; padding:12px; color:#C9D1DA; text-align:center; overflow-wrap:anywhere; }
+.stage-empty strong { font-size:16px; }
+.attention-box { color:#D9A227; border:1px solid currentColor; position:absolute; pointer-events:none; }
+.attention-box span { position:absolute; bottom:100%; left:0; color:#171009; background:#D9A227; padding:2px 4px; white-space:nowrap; font:11.5px var(--mono); }
+.answer-bar { min-width:0; overflow-wrap:anywhere; border:1px solid var(--line); border-radius:6px; padding:8px 12px; background:var(--panel); }
+.steps { list-style:none; margin:8px 0; padding:0; display:grid; gap:4px; }
+.steps button { justify-content:flex-start; text-align:left; width:100%; overflow-wrap:anywhere; }
+.steps .done { text-decoration:line-through; color:var(--muted); }
+.steps .current { border-color:var(--accent); }
+.steps .healed { color:#A78BFA; }
+.steps .escalated { color:#FCA5A5; }
+.telemetry { margin-bottom:16px; }
+.meter { height:6px; display:block; width:100%; accent-color:#A78BFA; }
+.escalation-tray { flex:none; overflow:auto; max-height:184px; padding:8px 16px; border-top:1px solid var(--line); background:var(--panel); }
+.escalation-row { padding:8px 0; border-top:1px solid var(--line); }
+body[data-glance=true] .rail { visibility:hidden; }
+body[data-glance=true] #app { margin-left:0; }
+.glance-board { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); }
+.glance-card { min-height:180px; display:grid; align-content:space-between; gap:12px; padding:16px; border-radius:6px; border:1px solid var(--line); border-left:4px solid var(--accent); background:var(--panel); }
+.glance-card h2 { font-size:20px; overflow-wrap:anywhere; }
+.log { list-style:none; display:grid; gap:4px; padding:0; margin:8px 0 16px; }
+.log li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; padding-block:4px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+.log time { text-align:right; color:var(--muted); }
+.shot-strip { display:flex; gap:8px; overflow:auto; margin-top:8px; }
+.shot-strip button { width:96px; flex:none; display:grid; padding:4px; justify-items:center; }
+.shot-strip img { width:86px; height:auto; max-height:62px; object-fit:contain; }
+.shot-big { display:block; width:100%; margin-top:8px; max-height:280px; object-fit:contain; }
+@media(max-width:1060px) {
+  .drive-body { grid-template-columns:220px minmax(0,1fr) 248px; }
+  .inspector { flex-basis:320px; }
+}
+@media(max-width:760px) {
+  .page-head,.board-tools,.content { padding:12px; }
+  .job-layout,.field-grid { grid-template-columns:minmax(0,1fr); }
+  .drive-body { display:flex; flex-direction:column; overflow:auto; }
+  .drive-side,.drive-center { overflow:visible; }
+  .drive-center { order:-1; }
+  .stage { max-height:none; }
+  .inspector { display:none; }
+}
+</style>
+</head>
+<body>
+<nav class="rail" id="rail" aria-label="Funnel navigation"></nav>
+<main id="app"></main>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<div id="notice" class="notice" role="status" hidden></div>
+<script id="seed-data" type="application/json">{"jobs":[]}</script>
+<script>
+'use strict';
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+const app = $('#app');
+const modal = $('#modal');
+const rail = $('#rail');
+const esc = (value = '') => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const now = () => new Date().toISOString();
+const uid = () => crypto.randomUUID();
+const unique = values => [...new Set(values)];
+const formatTime = value => value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleTimeString([], {hour12:false}) : '—';
+const stamp = value => value && !Number.isNaN(new Date(value).getTime()) ? new Date(value).toLocaleString() : '—';
+const safeURL = value => {
+  try {
+    const url = new URL(String(value).trim());
+    return ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password ? url.href : '';
+  } catch { return ''; }
+};
+const lanes = [
+  ['intake','Intake','#6B7A8F'],['review','In Review','#5B8DEF'],['needsinfo','Needs Info','#D9A227'],
+  ['needsanswer','Needs Answer','#E0783A'],['ready','Ready','#3FB950'],['queued','Queued','#2F81F7'],
+  ['running','Running','#A371F7'],['submitted','Submitted','#1F9E8F'],['done','Done','#6E7681'],
+  ['duplicate','Duplicate','#8592A0'],['blocked','Blocked','#F85149'],['human','Needs Human','#F85149'],['held','Held','#D9A227'],
+  ['sign-in','Sign-in wall','#F85149'],['rate-limited','Rate-limited','#F85149'],['form-error','Form error','#F85149'],
+  ['dead-link','Dead link','#F85149'],['manual','Manual review','#F85149']
+];
+const exceptionLanes = lanes.filter(([id])=>['sign-in','rate-limited','form-error','dead-link','manual'].includes(id));
+const pipelineLanes = lanes.filter(lane=>!exceptionLanes.includes(lane));
+const pinnedLanes = new Set(['running','human','held']);
+const col = id => lanes.find(lane => lane[0] === id);
+const accent = id => col(id)?.[2] ?? '#6B7A8F';
+const statusName = id => col(id)?.[1] ?? 'Intake';
+const glyphs = {
+  funnel:'<path d="M3 4h18l-7 8v6l-4 2v-8z"/>', search:'<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
+  lock:'<rect x="6" y="10" width="12" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>', csv:'<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/>',
+  import:'<path d="M4 14v5h16v-5M12 4v11m-4-4 4 4 4-4"/>', resume:'<path d="M5 4h14v16H5zM8 8h8m-8 4h8m-8 4h5"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z"/>',
+  workstation:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M12 16v4m-4 0h8"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>', arrow:'<path d="m8 6 6 6-6 6"/>',
+  down:'<path d="m6 9 6 6 6-6"/>', back:'<path d="m14 6-6 6 6 6"/>',
+  expand:'<path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>',
+  link:'<path d="M13 5h6v6m0-6-8 8M9 5H5v14h14v-4"/>',
+  check:'<path d="m5 12 4 4L19 6"/>', capture:'<rect x="3" y="6" width="18" height="13" rx="2"/><circle cx="12" cy="12.5" r="3"/>',
+  play:'<path d="m8 4 12 8-12 8z"/>', trash:'<path d="M4 6h16M9 6V3h6v3m3 0-1 15H7L6 6m4 4v7m4-7v7"/>',
+  keyboard:'<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h1m3 0h1m4 0h1M7 14h10"/>',
+  sort:'<path d="M4 7h16M7 12h10m-7 5h4"/>', copy:'<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/>',
+  queue:'<path d="M4 6h10M4 12h10M4 18h7m7-7v8m-4-4h8"/>'
+};
+const icon = name => '<svg viewBox="0 0 24 24" aria-hidden="true">'+(glyphs[name] ?? glyphs.arrow)+'</svg>';
+const button = (label, action, data = {}, cls = '', art = '') =>
+  '<button type="button" class="'+cls+'" data-action="'+esc(action)+'" '+Object.entries(data).map(([key,value]) => 'data-'+key+'="'+esc(value)+'"').join(' ')+'>'+ (art ? icon(art) : '')+esc(label)+'</button>';
+const iconButton = (label, action, data, art) => button('',action,data,'icon-button ghost',art).replace('<button ','<button title="'+esc(label)+'" aria-label="'+esc(label)+'" ');
+const href = (path,text,cls='') => '<a class="'+cls+'" href="'+esc(path)+'">'+esc(text)+'</a>';
+const external = (url, label, cls='') => safeURL(url) ? '<a class="'+cls+'" href="'+esc(safeURL(url))+'" target="_blank" rel="noopener noreferrer" title="'+esc(url)+'">'+esc(label ?? url)+'</a>' : '<span class="'+cls+'">'+esc(url)+'</span>';
+const pill = (id, name = statusName(id)) => '<span class="pill" style="--accent:'+accent(id)+'">'+esc(name)+'</span>';
+const chevron = icon('down');
+const chip = text => text ? '<span class="chip">'+esc(text)+'</span>' : '';
+const entry = (label, name, value = '', options = {}) => '<label class="entry '+(options.wide?'wide':'')+'"><span>'+esc(label)+'</span>' +
+  (options.area ? '<textarea name="'+name+'" '+(options.required?'required':'')+' placeholder="'+esc(options.placeholder)+'">'+esc(value)+'</textarea>' : '<input name="'+name+'" type="'+(options.type??'text')+'" value="'+esc(value)+'" '+(options.required?'required':'')+' placeholder="'+esc(options.placeholder)+'">')+'</label>';
+const empty = text => '<p class="empty">'+esc(text)+'</p>';
+const native = location.protocol !== 'file:';
+const formError = message => '<p class="muted break" role="status">'+esc(message)+'</p>';
+const seedElement = $('#seed-data');
+let seed;
+try { seed = JSON.parse(seedElement.textContent); } catch { seed = {jobs:[]}; }
+const originalStages = {
+  imported:'intake','in review':'review','needs information':'needsinfo','needs answer':'needsanswer',
+  ready:'ready',queued:'queued','in progress':'running',submitted:'submitted',done:'done',failed:'form-error',
+  running:'running','needs human':'human',held:'held',duplicate:'duplicate',blocked:'blocked','manual review':'manual'
+};
+function mapStatus(job) {
+  if (col(job.status)) return job.status;
+  const stage = String(job.stage ?? job.status ?? '').toLowerCase();
+  if (originalStages[stage]) return originalStages[stage];
+  if (stage !== 'needs review') return 'intake';
+  if (job.driveOnly) return 'manual';
+  const link = job.link?.status;
+  if (link === 'sign_in') return 'sign-in';
+  if (link === 'dead' || /HTTP (404|410)/i.test(job.link?.detail ?? '')) return 'dead-link';
+  if (job.discoveryWork?.status === 'waiting') return job.discoveryWork.attempts ? 'review' : 'intake';
+  if (link === 'unverified') return 'needsinfo';
+  if (job.attempted) return 'manual';
+  return job.discovery?.questions?.length ? 'needsanswer' : 'manual';
+}
+function normalizeJob(raw) {
+  const saved = Array.isArray(raw.answers) ? {} : (raw.answers ?? {});
+  const manual = new Map((raw.manualAnswers ?? []).map(answer => [answer.key,answer]));
+  const found = raw.discovery?.questions ?? [];
+  const fields = Array.isArray(raw.answers) ? raw.answers : [
+    ...found, ...Object.keys(saved).filter(key => !found.some(field => field.key === key)).map(key => ({key}))
+  ];
+  const answers = fields.map(field => {
+    const id = field.fieldId ?? field.key ?? field.id ?? uid();
+    const value = field.value ?? saved[id] ?? manual.get(id)?.value ?? '';
+    return {...field, fieldId:id, label:field.label ?? id, selector:field.selector ?? '', value,
+      required:!!field.required, confidence:field.confidence ?? null, mapped:field.mapped ?? Boolean(field.selector),
+      source:field.source ?? (Object.hasOwn(saved,id) ? 'Job' : manual.get(id)?.source ?? '')};
+  });
+  const location = raw.location ?? raw.discovery?.location ?? '';
+  return {...raw, id:String(raw.id ?? uid()), company:raw.company ?? raw.board ?? '', title:raw.title || 'Untitled posting',
+    location, remote:raw.remote ?? /remote/i.test(location), url:raw.url ?? raw.jobUrl ?? '',
+    source:raw.sourceLabel || (typeof raw.source === 'string' ? raw.source : raw.source?.system ?? raw.source?.provider ?? raw.source?.name ?? ''),
+    status:mapStatus(raw), linkState:raw.linkState ?? raw.link?.status ?? 'unverified', answers,
+    missing:raw.missing ?? [], notes:raw.notes ?? '', resumeId:raw.resumeId ?? '',
+    description:raw.description ?? raw.discovery?.description ?? '',
+    timestamps:raw.timestamps ?? [], history:raw.history ?? [], discoveryCount:raw.discoveryCount ?? found.length};
+}
+const storageKey = 'funnel.workspace.v2.'+(native?'workstation':'offline');
+const defaultState = () => ({
+  version:2, jobs:(seed.jobs ?? []).map(normalizeJob), resumes:[], session:null,
+  settings:{theme:'dark',density:'standard',location:'',autosave:200,bridge:'http://127.0.0.1',port:'3010',
+    bridgeMode:native?'workstation':'websocket',reconnect:'auto',kedster:native?'/api/funnel/import-kedster':''},
+  ui:{query:'',location:'',company:'',status:'',error:'',sort:'source',selected:[],current:'',expanded:[],titles:[],exceptions:false,
+    boardX:0,laneY:{},focusX:{},focusY:{},focusFilters:{},screenY:{},focus:'',theater:false,drafts:{},confirm:null,inspector:'',
+    tray:true,awayAt:null,digestSince:null,queueReport:null},
+  answers:[]
+});
+function load() {
+  const defaults = defaultState();
+  try {
+    const cached = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
+    if (!cached || (cached.version ?? 1) > 2) return defaults;
+    return {...defaults,...cached,version:2,jobs:(cached.jobs ?? defaults.jobs).map(normalizeJob),
+      settings:{...defaults.settings,...cached.settings},ui:{...defaults.ui,...cached.ui}};
+  } catch { return defaults; }
+}
+let store = load();
+let writeTimer;
+let noticeTimer;
+let storageWarning = false;
+function flush() {
+  clearTimeout(writeTimer);
+  try { localStorage.setItem(storageKey, JSON.stringify(store)); storageWarning = false; }
+  catch {
+    if (!storageWarning) notify('Local storage is full. Remove a saved screenshot or résumé to save changes.');
+    storageWarning = true;
+  }
+}
+function save() {
+  clearTimeout(writeTimer);
+  writeTimer = setTimeout(flush, Number(store.settings.autosave) || 200);
+}
+window.addEventListener('pagehide', flush);
+document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); });
+function notify(message) {
+  const notice = $('#notice');
+  notice.textContent = message;
+  notice.hidden = false;
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice.hidden = true; }, 5500);
+}
+const getJob = id => store.jobs.find(job => job.id === id);
+const jobPath = id => '#/job/'+encodeURIComponent(id);
+const drivePath = id => '#/drive/'+encodeURIComponent(id);
+const focusPath = id => '#/funnel?col='+encodeURIComponent(id)+'&focus=1';
+const jobAPI = (id,tail='') => '/api/funnel/jobs/'+encodeURIComponent(id)+tail;
+const tasksAPI = (id,tail='') => '/api/tasks/'+encodeURIComponent(id)+tail;
+const active = session => session && !['done','error','stopped','aborted'].includes(session.state);
+function setJob(job, status, detail) {
+  if (!job || job.status === status && !detail) return;
+  job.status = status;
+  const at = now();
+  job.statusAt = at;
+  job.updatedAt = at;
+  job.timestamps.push({status,at});
+  job.history.push({label:detail || statusName(status),at});
+  save();
+}
+function routeInfo(hash = location.hash) {
+  const [path,query = ''] = hash.replace(/^#/,'').split('?');
+  let parts;
+  try { parts = path.split('/').slice(1).map(decodeURIComponent); } catch { return null; }
+  const [name,id,field] = parts;
+  if (parts.length === 1 && ['funnel','find','add','resumes','import','glance'].includes(name)) {
+    const params = new URLSearchParams(query);
+    return {name,mode:'screen',focus:name==='funnel' && params.get('focus') === '1' && col(params.get('col')) ? params.get('col') : '',
+      ...((name==='funnel'&&['submitted','healed','escalated','parked'].includes(params.get('digest')))?{digest:params.get('digest'),since:Number(params.get('since'))||0}:{})};
+  }
+  if (parts.length === 2 && ['job','drive'].includes(name) && id) return {name,id,mode:'screen'};
+  if (parts.length === 2 && name === 'import' && ['csv','kedster','auto'].includes(id)) return {name:id,mode:'screen'};
+  if (parts.length === 1 && ['status','digest'].includes(name)) return {name,mode:'modal'};
+  if (parts.length === 2 && name === 'settings' && ['general','bridge','answers','keys','data'].includes(id)) return {name,id,mode:'modal'};
+  if (parts.length === 3 && name === 'field' && id && field) return {name,id,field,mode:'modal'};
+  if (parts.length === 2 && ['resume-pick','takeover','confirm'].includes(name) && id) return {name,id,mode:'modal'};
+  return null;
+}
+let current = null;
+let screen = '#/funnel';
+let screenKey = '';
+let modalTrigger = null;
+let allowDrive = '';
+let onlineReady = !native;
+let workstationOnline = false;
+let dragged = '';
+const routeState = () => history.state ?? {};
+function navigate(hash, replace = false) {
+  if (location.hash === hash && !replace) return;
+  rememberScroll();
+  const target = routeInfo(hash);
+  const base = target?.mode === 'modal' ? (current?.mode === 'modal' ? routeState().funnelBase : screen) : null;
+  const next = {funnelBase:base,funnelBack:current?.mode === 'modal' ? routeState().funnelBack : location.hash,
+    funnelModalHistory:target?.mode === 'modal' && (current?.mode !== 'modal' || routeState().funnelModalHistory),
+    ...(target?.name==='glance'&&['funnel','drive'].includes(routeInfo(screen)?.name)?{funnelGlanceSource:screen}:{})};
+  history[replace ? 'replaceState' : 'pushState'](next,'',hash);
+  renderRoute();
+}
+function defaultBase(route) {
+  if (['field','resume-pick'].includes(route.name) && getJob(route.id)) return jobPath(route.id);
+  if (route.name === 'takeover' && store.session?.id === route.id) return drivePath(store.session.jobId);
+  return '#/funnel';
+}
+function closeModal() {
+  if (current?.mode !== 'modal') return;
+  if (routeState().funnelModalHistory && routeState().funnelBack) history.back();
+  else navigate(routeState().funnelBase || defaultBase(current), true);
+}
+function rememberScroll() {
+  const board = $('.board',app);
+  const content = $('.content',app);
+  if (board) {
+    const focus = board.dataset.focus;
+    if (focus) store.ui.focusX[focus] = board.scrollLeft;
+    else store.ui.boardX = board.scrollLeft;
+    $$('.lane-body',board).forEach(body => {
+      (focus ? store.ui.focusY : store.ui.laneY)[body.dataset.lane] = body.scrollTop;
+    });
+  }
+  if (content && screenKey) store.ui.screenY[screenKey] = content.scrollTop;
+  if (board || content) save();
+}
+function restoreScroll() {
+  const board = $('.board',app);
+  if (board) {
+    const focus = board.dataset.focus;
+    board.scrollLeft = focus ? store.ui.focusX[focus] || 0 : store.ui.boardX;
+    $$('.lane-body',board).forEach(body => {
+      body.scrollTop = (focus ? store.ui.focusY : store.ui.laneY)[body.dataset.lane] || 0;
+    });
+  }
+  const content = $('.content',app);
+  if (content) content.scrollTop = store.ui.screenY[screenKey] || 0;
+}
+app.addEventListener('scroll',rememberScroll,true);
+function railView(view) {
+  const nav = [
+    ['funnel','Funnel','funnel','#/funnel'],['find','Find','search','#/find'],['add','Add','plus','#/add'],
+    ['csv','Import CSV','csv','#/import/csv'],['kedster','Kedster','import','#/import/kedster'],['resumes','Resumes','resume','#/resumes']
+  ];
+  const navItem = ([id,label,glyph,path],on) => '<a class="nav-item '+(on?'active':'')+'" '+(on?'aria-current="page"':'')+
+    ' href="'+path+'" title="'+(navLabels[id]??label)+'" aria-label="'+(navLabels[id]??label)+'">'+
+    (glyph==='status'?'<span class="dot" style="--accent:'+(connected ? '#3FB950' : '#D9A227')+'"></span>':icon(glyph))+'<span>'+label+'</span></a>';
+  const navLabels = {kedster:'Import from Kedster',workstation:'Workstation tools'};
+  const selected = ['job','drive','glance'].includes(view.name) ? 'funnel' : view.name;
+  const children = '<div class="brand" aria-hidden="true">'+icon('funnel')+'</div><div class="nav-group">'+
+    nav.map(item => navItem(item,item[0] === selected)).join('')+'</div><div class="nav-group nav-bottom">'+
+    (native?navItem(['workstation','Tools','workstation','/workstation'],false):'')+
+    navItem(['status','Status','status','#/status'],current?.name==='status')+
+    navItem(['settings','Settings','settings','#/settings/general'],current?.name==='settings')+
+    '<button class="nav-item" data-action="close-app" title="Close">'+icon('close')+'<span>Close</span></button></div>';
+  if (rail.dataset.markup !== children) { rail.innerHTML = children; rail.dataset.markup = children; }
+}
+function renderRoute({force = false, keepScroll = false} = {}) {
+  if (keepScroll) rememberScroll();
+  const hash = location.hash || '#/funnel';
+  const route = routeInfo(hash);
+  if (!route) { navigate('#/funnel', true); return; }
+  if (route.name==='glance' && !routeState().funnelGlanceSource) { navigate('#/funnel',true); return; }
+  if (!location.hash) history.replaceState(history.state,'','#/funnel');
+  if (route.name === 'drive') {
+    const job = getJob(route.id);
+    if (!job && onlineReady) { notify('Job record not found.'); navigate('#/funnel',true); return; }
+    const existing = store.session?.jobId === route.id && (active(store.session) || current?.name==='drive' && current.id===route.id || allowDrive===route.id);
+    const attached = workstationOnline && job?.taskId && taskCache.some(task=>task.id===job.taskId && ['running','awaiting_approval'].includes(task.status));
+    if (job && onlineReady && !existing && allowDrive !== route.id && !attached) {
+      notify('No session for this job.');
+      navigate(jobPath(route.id),true); return;
+    }
+  }
+  if (route.mode==='modal' && !routeState().funnelBase && current) {
+    history.replaceState({...routeState(),funnelBase:screen,funnelBack:screen,funnelModalHistory:true},'',hash);
+  }
+  const baseHash = route.mode === 'modal' ? routeState().funnelBase || defaultBase(route) : hash;
+  const base = routeInfo(baseHash) ?? routeInfo('#/funnel');
+  if (!keepScroll && screenKey && screenKey!==baseHash) rememberScroll();
+  const previous = current;
+  current = route;
+  screen = baseHash;
+  document.documentElement.dataset.theme = store.settings.theme;
+  document.documentElement.dataset.density = store.settings.density;
+  document.body.dataset.glance=String(base.name==='glance');
+  railView(base);
+  if (force || baseHash !== screenKey) {
+    const sameSurface = baseHash===screenKey;
+    const focus = document.activeElement;
+    const focusKey = focus?.id;
+    const actionKey = focus?.dataset?.action;
+    const cardKey = focus?.closest?.('[data-job-card]')?.dataset.jobCard;
+    const actionData = actionKey && JSON.stringify(focus.dataset);
+    const cursor = focus instanceof HTMLInputElement ? [focus.selectionStart,focus.selectionEnd] : null;
+    screenKey = baseHash;
+    if (base.name === 'funnel') {
+      store.ui.focus = base.focus;
+      save();
+    }
+    app.innerHTML = renderScreen(base);
+    document.title = 'FUNNEL — '+({funnel:'Application pipeline',job:'Job record',drive:'Drive',csv:'Import CSV',kedster:'Import from Kedster',auto:'Auto-import',import:'Import jobs',glance:'Glance',find:'Find jobs',add:'Add job',resumes:'Résumés'}[base.name]);
+    updateTitleClamps();
+    restoreScroll();
+    if (base.name === 'drive') paintDrive();
+    if ((focusKey || actionKey || cardKey) && route.mode !== 'modal' && sameSurface) {
+      const card = cardKey && $$('[data-job-card]',app).find(node=>node.dataset.jobCard===cardKey);
+      const replacement = (focusKey && document.getElementById(focusKey)) ||
+        (actionKey && $$('[data-action]',card||app).find(node=>JSON.stringify(node.dataset)===actionData)) || card;
+      if (replacement && app.contains(replacement)) {
+        replacement.focus({preventScroll:true});
+        if (cursor?.[0] !== null && cursor && replacement instanceof HTMLInputElement) replacement.setSelectionRange(...cursor);
+      }
+    }
+  }
+  if (route.mode === 'modal') {
+    if (!modal.open) modalTrigger = document.activeElement;
+    if (!modal.open || force || previous?.name !== route.name || previous?.id !== route.id || previous?.field !== route.field) {
+      modal.innerHTML = renderModal(route);
+      if (!modal.open) modal.showModal();
+      $('[autofocus], button, input',modal)?.focus({preventScroll:true});
+    }
+  } else if (modal.open) {
+    modal.close();
+    modalTrigger?.focus({preventScroll:true});
+    modalTrigger = null;
+  }
+  if (base.name === 'drive' && onlineReady) activateRouteDrive(base.id);
+}
+const repaint = () => renderRoute({force:true,keepScroll:true});
+window.addEventListener('hashchange',renderRoute);
+window.addEventListener('popstate',renderRoute);
+modal.addEventListener('cancel',event => { event.preventDefault(); closeModal(); });
+function choice(key, value, options, label, target='') {
+  const chosen = options.find(([option]) => String(option) === String(value));
+  return '<div class="select-wrap" data-choice="'+esc(key)+'" data-target="'+esc(target)+'">'+
+    '<button type="button" aria-label="'+esc(label)+': '+esc(chosen?.[1] ?? label)+'" aria-haspopup="listbox" aria-expanded="false" data-action="choice">'+
+    '<span>'+esc(chosen?.[1] ?? label)+'</span>'+chevron+'</button><div class="select-pop" role="listbox" aria-label="'+esc(label)+'" hidden>'+
+    options.map(([id,name]) => '<button type="button" role="option" aria-selected="'+(String(id)===String(value))+'" tabindex="-1" data-action="option" data-value="'+esc(id)+'">'+esc(name)+'</button>').join('')+'</div></div>';
+}
+function toggle(label,action,on,data={}) {
+  return button(label,action,data,'toggle').replace('<button ','<button role="checkbox" aria-checked="'+on+'" ').replace('>'+esc(label)+'</button>','><span class="toggle-mark">'+(on?icon('check'):'')+'</span>'+esc(label)+'</button>');
+}
+function header(section,title,right='',back='') {
+  return '<header class="page-head"><div class="heading"><div><div class="label">'+esc(section)+'</div><h1>'+esc(title)+'</h1></div>'+
+    (right?'<div class="row head-meta">'+right+'</div>':'')+(back?href(back,'Back to funnel','control'):'')+'</div></header>';
+}
+function page(name,title,content,right='') {
+  return '<section class="screen" data-screen="'+name+'">'+header('FUNNEL',title,right)+
+    '<div class="content"><div class="page-width stack">'+content+'</div></div></section>';
+}
+function searchInput(id,value,placeholder) {
+  return '<label class="search">'+icon('search')+'<input id="'+id+'" type="search" value="'+esc(value)+'" '+
+    'placeholder="'+esc(placeholder)+'" aria-label="'+esc(placeholder)+'"><kbd>/</kbd></label>';
+}
+function filterState(focus=routeInfo(screen)?.focus) {
+  const digest=routeInfo(screen)?.digest;
+  const key=focus || (digest&&'digest-'+digest);
+  return key ? store.ui.focusFilters[key]??={query:'',location:'',company:'',status:'',error:''} : store.ui;
+}
+function shownJobs(focus = routeInfo(screen)?.focus) {
+  const {query,location:place,company,status,error} = filterState(focus);
+  const {sort}=store.ui;
+  const view=routeInfo(screen);
+  const digest=view?.digest ? new Set(digestRows(view.since,view.digest).map(event=>event.jobId)) : null;
+  const matches = store.jobs.filter(job => (!digest || digest.has(job.id)) &&
+    (!focus || job.status === focus) && (!status || job.status === status) && (!place || job.location === place) &&
+    (!company || job.company === company) && (!error || job.linkState === error || job.status === error) &&
+    query.toLowerCase().trim().split(/\s+/).every(term => [job.title,job.company,job.location,job.url,job.source].some(value => String(value).toLowerCase().includes(term))));
+  if (sort === 'recent') matches.sort((a,b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')));
+  if (sort === 'company') matches.sort((a,b) => a.company.localeCompare(b.company) || a.title.localeCompare(b.title));
+  if (sort === 'title') matches.sort((a,b) => a.title.localeCompare(b.title));
+  return matches;
+}
+function linkLabel(job) {
+  const status = job.linkState;
+  const http = String(job.link?.detail ?? job.link?.code ?? '').match(/\b([1-5]\d\d)\b/)?.[1];
+  if (['valid','verified','ok'].includes(status)) return 'Link verified';
+  if (status==='sign_in') return 'Sign-in wall';
+  if (status==='dead') return 'Dead link'+(http?' · HTTP '+http:'');
+  return 'Link unverified'+(http?' · HTTP '+http:'');
+}
+function fieldsView(job) {
+  if (!job.answers.length) return empty('Retry discovery to locate form fields.');
+  return '<div class="fields">'+job.answers.map(field => '<div class="field"><span class="break">'+esc(field.label)+
+    (field.required?' <span class="muted">· Required</span>':'')+'</span>'+
+    href('#/field/'+encodeURIComponent(job.id)+'/'+encodeURIComponent(field.fieldId),'Edit','control')+
+    '<span class="value mono '+(!field.value?'muted':'')+'">'+esc(field.value || (field.mapped?'No prepared answer':'Unmapped'))+'</span></div>').join('')+'</div>';
+}
+function jobActions(job,allowQueue=true) {
+  const id = {id:job.id};
+  const attached = active(store.session) && store.session.jobId===job.id;
+  const canDrive = job.status==='queued' && !jobClaim(job) || attached;
+  return '<div class="actions">'+external(job.url,'Open','control')+
+    (allowQueue&&job.status==='ready'&&!jobClaim(job)?button('Queue','queue-one',id,'ghost','queue'):'')+
+    button('Fill','fill',id,'ghost')+button('Screenshot','job-capture',id,'ghost','capture')+
+    button('Submit','submit',id,'ghost')+
+    (canDrive?button(attached?'View session':'Drive','drive',id,'primary','play'):button('Drive','drive',id,'ghost','play').replace('<button ','<button disabled '))+
+    button('Delete','delete',id,'ghost')+'</div>';
+}
+function card(job) {
+  const expanded = store.ui.expanded.includes(job.id);
+  const full = store.ui.titles.includes(job.id);
+  const picked = store.ui.selected.includes(job.id);
+  const count = job.discoveryCount || job.answers.length;
+  return '<article class="card" draggable="true" data-job-card="'+esc(job.id)+'" tabindex="-1" aria-label="'+esc(job.company+' '+job.title)+
+    '" data-selected="'+picked+'" data-current="'+(store.ui.current===job.id)+'" style="--accent:'+accent(job.status)+'">'+
+    '<div class="card-top">'+button('', 'select-job',{id:job.id},'select-card',picked?'check':'').replace('<button ','<button aria-label="Select '+esc(job.title)+'" aria-pressed="'+picked+'" title="Select job" ').
+      replace('></button>','><span class="dot"></span></button>')+pill(job.status)+
+    '<span class="link-badge grow" title="'+esc(linkLabel(job))+'">'+esc(linkLabel(job))+'</span></div>'+
+    '<div><div class="company" title="'+esc(job.company)+'">'+esc(job.company || 'Company unspecified')+'</div>'+
+    '<h3>'+href(jobPath(job.id),job.title,full?'break':'title-clamp')+'</h3>'+
+    button(full?'Show less':'+ more','title',{id:job.id},'ghost fields-toggle').replace('<button ','<button '+(full?'':'hidden ')+'data-title-more aria-expanded="'+full+'" ')+'</div>'+
+    '<div class="chips">'+tierBadge(hostInfo(job).tier)+[job.location,job.remote?'Remote':'',job.source].map(chip).join('')+claimBadge(job)+'</div>'+
+    external(job.url,job.url,'url url-clamp')+
+    (job.missing.length?'<p class="reason">Blocked: missing '+esc(job.missing.map(field => field.label ?? field).join(', '))+'.</p>':'')+
+    (job.status==='human'?escalationRow(job,false):'')+(job.status==='running'?cardRunInfo(job):'')+
+    jobActions(job)+'<div class="row split card-foot">'+
+    button(expanded?'Hide fields':'Show fields','fields',{id:job.id},'ghost fields-toggle',expanded?'down':'arrow').replace('<button ','<button aria-expanded="'+expanded+'" ')+
+    '<div class="row"><span class="mono muted">'+count+' '+(count===1?'field':'fields')+'</span>'+
+    iconButton('Inspect job','inspector-open',{id:job.id},'resume')+'</div></div>'+
+    (expanded?fieldsView(job):'')+'</article>';
+}
+function updateTitleClamps() {
+  $$('.title-clamp',app).forEach(title => {
+    const control = $('[data-title-more]',title.closest('.card'));
+    control.hidden = title.scrollHeight <= title.clientHeight + 1;
+  });
+}
+window.addEventListener('resize', updateTitleClamps);
+const tierNames=['OBSERVE','HEAL','RETRY','SUBMIT'];
+const digestLabels={submitted:'Submitted',healed:'Healed',escalated:'Escalated',parked:'Parked'};
+function jobHost(job) {
+  try { return new URL(job?.discovery?.applicationUrl || job?.url).hostname; } catch { return ''; }
+}
+function hostInfo(job) {
+  const host=jobHost(job);
+  return Object.hasOwn(operationsData.hosts,host)?operationsData.hosts[host]:{tier:0,clean:0,heals:0,escalations:0,strikes:0,held:false};
+}
+function tierNumber(tier) { const n=Number(String(tier??0).replace(/^T/i,'')); return tierNames[n]===undefined?0:n; }
+function tierBadge(tier) {
+  const n=tierNumber(tier);
+  return '<span class="tier-badge" data-tier="'+n+'">T'+n+' '+tierNames[n]+'</span>';
+}
+const jobClaim=job=>claims.find(claim=>claim.jobId===job.id);
+function claimBadge(job) {
+  const claim=jobClaim(job);
+  if (!claim) return '';
+  const owner=claim.holder ?? claim.writer ?? 'Workstation';
+  return '<span class="claim-badge" title="Claim held by '+esc(owner)+'">'+icon('lock')+' '+esc(owner)+'</span>';
+}
+function jobAgeKey(job) {
+  return new Date(job.escalatedAt??job.escalation?.at??job.updatedAt??job.createdAt??0).getTime()||0;
+}
+function elapsedSince(at) {
+  const seconds=Math.max(0,Math.floor((Date.now()-Number(at))/1000));
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(n=>String(n).padStart(2,'0')).join(':');
+}
+function escalationRow(job,identity=true) {
+  return '<div class="escalation-row stack">'+(identity?'<div class="row">'+href(jobPath(job.id),job.company||job.title)+' '+tierBadge(hostInfo(job).tier)+'</div>':'')+
+    '<div class="row split"><span class="reason break">! '+esc(job.reason??'Needs operator review')+'</span><time class="mono muted" data-job-age="'+jobAgeKey(job)+'">'+elapsedSince(jobAgeKey(job))+'</time></div>'+
+    '<div class="actions">'+button('Fix now','escalation-fix',{id:job.id},'primary')+
+    optionalSkip(job,'escalation-skip')+button('Park job','escalation-park',{id:job.id})+'</div></div>';
+}
+function optionalSkip(job,action) {
+  const task=taskCache.find(item=>item.id===job.taskId);
+  const supported=task?.handoffHistory?.at(-1)?.kind==='optional-field'||(!job.driveOnly&&store.session?.transport==='websocket');
+  return button('Skip field',action,{id:job.id}).replace('<button ',supported?'<button ':'<button disabled title="Only a verified optional field can be skipped" ');
+}
+const escalations=()=>store.jobs.filter(job=>job.status==='human').sort((a,b)=>jobAgeKey(b)-jobAgeKey(a));
+function escalationTray() {
+  const jobs=escalations();
+  return '<aside class="escalation-tray" aria-label="Escalation tray"><div class="row split"><h2 class="label">Escalations</h2>'+
+    (jobs.length?button((store.ui.tray?'Collapse':'Expand')+' · '+jobs.length,'tray-toggle'):chip('0'))+'</div>'+
+    (store.ui.tray?jobs.slice(0,3).map(job=>escalationRow(job)).join(''):'')+'</aside>';
+}
+function runChip(session,link=false) {
+  const job=getJob(session.jobId);
+  const state=({running:'▸ Running',arming:'· Arming',paused:'Ⅱ Paused',awaiting:'! Needs Human'})[session.state]??(driveStates[session.state]??session.state);
+  const label=tierBadge(session.tier??hostInfo(job).tier)+'<span>'+esc(state)+'</span><time class="mono" data-run-time>'+duration(session)+'</time>';
+  return link?'<a class="control run-chip" href="'+drivePath(session.jobId)+'">'+label+'</a>':'<div class="row run-chip">'+label+'</div>';
+}
+function cardRunInfo(job) {
+  const session=store.session;
+  if (!active(session)||session.jobId!==job.id) return '';
+  const source=thumbnail?.sessionId===session.id?imageSource(thumbnail.source):'';
+  return '<div class="row">'+runChip(session,true)+'<img class="run-thumb" alt="Latest Chrome frame" data-frame-job="'+esc(job.id)+'" '+
+    (source?'src="'+esc(source)+'"':'hidden')+'></div>';
+}
+function breakerBanners() {
+  return Object.entries(operationsData.hosts).filter(([,info])=>info.held).map(([host,info])=>
+    '<section class="board-alert row split" aria-label="Host breaker"><strong>! '+esc(host)+' held'+(info.reason?' · '+esc(info.reason):'')+'</strong>'+
+    button('Resume host','resume-host',{host})+'</section>').join('');
+}
+function queueReport() {
+  const report=store.ui.queueReport;
+  if (!report?.skipped?.length&&!report?.warnings?.length) return '';
+  return '<section class="board-alert stack" aria-label="Queue results"><div class="row split"><strong>'+report.queued.length+' queued · '+report.skipped.length+' skipped</strong>'+
+    iconButton('Dismiss','queue-report-close',{},'close')+'</div><ul>'+report.skipped.map(item=>
+      '<li>'+href(jobPath(item.id),getJob(item.id)?.title??item.id)+' · '+esc(item.reason)+'</li>').join('')+
+    report.warnings.map(warning=>'<li>'+esc(warning)+'</li>').join('')+'</ul></section>';
+}
+function digestRows(since,kind) {
+  return operationsData.events.filter(event=>new Date(event.at).getTime()>=since&&(!kind||event.outcome===kind));
+}
+function glanceView() {
+  const ordered=['human','held','running'];
+  const jobs=store.jobs.filter(job=>ordered.includes(job.status) || active(store.session)&&store.session.jobId===job.id);
+  const priority=job=>ordered.includes(job.status)?ordered.indexOf(job.status):ordered.length;
+  jobs.sort((a,b)=>priority(a)-priority(b)||jobAgeKey(b)-jobAgeKey(a));
+  return '<section class="screen" data-screen="glance">'+header('FUNNEL','Glance',button('Back','leave-glance',{},'','back'))+
+    '<div class="content"><div class="glance-board">'+(jobs.length?jobs.map(job=>{
+      const activeHere=store.session?.jobId===job.id&&active(store.session);
+      return '<article class="glance-card" style="--accent:'+accent(job.status)+'"><div class="row split">'+pill(job.status)+tierBadge(hostInfo(job).tier)+'</div>'+
+        '<div><h2>'+esc(job.company||job.title)+'</h2><p class="muted break">'+esc(job.reason??job.title)+'</p></div><div class="row split">'+
+        (activeHere?'<time data-run-time class="mono">'+duration(store.session)+'</time>':'<time class="mono" data-job-age="'+jobAgeKey(job)+'">'+elapsedSince(jobAgeKey(job))+'</time>')+
+        (job.status==='human'?'<div class="actions">'+button('Fix','escalation-fix',{id:job.id})+button('Park','escalation-park',{id:job.id})+'</div>':'')+'</div></article>';
+    }).join(''):empty('No active, held, or escalated jobs.'))+'</div></div></section>';
+}
+function boardView(view) {
+  const {focus} = view;
+  const filters=filterState(focus);
+  const shown = shownJobs(focus);
+  const allShown = shownJobs('');
+  const selected = store.ui.selected.filter(getJob);
+  const columns = focus ? lanes : pipelineLanes;
+  const allFor = id => allShown.filter(job => job.status===id);
+  const activeSession = active(store.session);
+  const options = (key, label) => [['',label],...unique(store.jobs.map(job=>job[key]).filter(Boolean)).sort().map(item=>[item,item])];
+  const filterCount = [filters.query,filters.location,filters.company,filters.status,filters.error].filter(Boolean).length;
+  function lane([id,name,color]) {
+    const jobs = (focus===id?shown:allFor(id)).sort((a,b)=>id==='human'?jobAgeKey(b)-jobAgeKey(a):0);
+    const footing = '<span>'+jobs.length+' '+(jobs.length===1?'job':'jobs')+'</span>';
+    if (focus && id!==focus && !pinnedLanes.has(id)) return button('', 'focus',{id},'collapsed-lane').replace('<button ','<button title="'+name+'" style="--accent:'+color+'" ').replace('></button>','><span class="dot"></span><span class="name">'+name+'</span><span class="count">'+jobs.length+'</span></button>');
+    return '<section class="lane" data-column="'+id+'" data-focused="'+(focus===id)+'" style="--accent:'+color+'" aria-label="'+name+'"><header class="lane-head">'+
+      '<span class="accent-bar"></span><h2>'+name+'</h2><span class="count">'+jobs.length+'</span>'+
+      iconButton(focus===id?'Exit focus':'Focus '+name,focus===id?'exit-focus':'focus',{id},focus===id?'close':'expand')+'</header>'+
+      '<div class="lane-body" data-lane="'+id+'">'+(jobs.length?jobs.map(card).join(''):'<div class="drop-zone">Drop a job here</div>')+'</div>'+
+      '<footer class="lane-foot row split">'+footing+(id==='intake'?href('#/add','Add job'):'')+'</footer></section>';
+  }
+  const exceptionCount = allShown.filter(job => exceptionLanes.some(([id])=>id===job.status)).length;
+  const exceptionGroup = '<div class="exception-group">'+button('', 'exceptions',{},'exception-toggle').replace('<button ','<button aria-label="Exceptions" aria-expanded="'+store.ui.exceptions+'" ').replace('></button>','><span class="dot" style="--accent:#F85149"></span><span class="name">Exceptions</span><span class="count">'+exceptionCount+'</span></button>')+
+    (store.ui.exceptions?exceptionLanes.map(lane).join(''):'')+'</div>';
+  const inspector = getJob(store.ui.inspector);
+  return '<section class="screen" data-screen="funnel">'+header('WORKSPACE',focus?'Funnel / '+statusName(focus):'Funnel',
+    (activeSession?runChip(store.session,true):'')+href('#/glance','Glance','control')+
+    (searchAccess?.required&&!searchAccess.active?button('Start search session','search-access'):'')+
+    '<span class="mono">'+store.jobs.length+' '+(store.jobs.length===1?'job':'jobs')+'</span>'+href('#/import','Import jobs','control')+
+    href('#/add','+ Add job','control primary'))+breakerBanners()+queueReport()+
+    (view.digest?'<div class="board-alert row split"><strong>'+esc(digestLabels[view.digest])+' since last visit</strong>'+href('#/funnel','Clear digest filter','control')+'</div>':'')+
+    '<div class="board-tools"><div class="row">'+
+    (focus?button('All columns','exit-focus',{},'', 'back'):button('All · '+store.jobs.length,'clear-filters',{},filterCount?'':'primary'))+
+    searchInput('board-search',filters.query,focus?'Search '+statusName(focus):'Search jobs')+
+    choice('location',filters.location,options('location','Location'),'Location','filter')+
+    (focus?choice('company',filters.company,options('company','Company'),'Company','filter')+
+      choice('status',filters.status,[['','Status'],...lanes.map(([id,name])=>[id,name])],'Status','filter')+
+      choice('error',filters.error,[['','Error type'],['unverified','Link unverified'],['sign_in','Sign-in wall'],['dead','Dead link'],...exceptionLanes.map(([id,name])=>[id,name])],'Error type','filter'):'')+
+    '</div><div class="row">'+(filterCount?button('Clear filters','clear-filters'): '')+
+    choice('sort',store.ui.sort,[['source','Default order'],['recent','Last updated'],['company','Company'],['title','Title']],'Sort','filter')+
+    iconButton('Keyboard shortcuts','keys',{},'keyboard')+'</div></div>'+
+    (selected.length?'<div class="bulk row">'+toggle('Select all shown ('+shown.length+')','select-all',shown.length>0 && shown.every(job=>selected.includes(job.id)))+
+    '<strong>'+selected.length+' selected</strong>'+button('Queue '+selected.length+' selected','bulk-queue',{},'primary','queue')+
+    button('Re-validate links · '+selected.length,'bulk-validate')+button('Retry discovery · '+selected.length,'bulk-retry')+
+    button('Export · '+selected.length,'export')+button('Delete · '+selected.length,'delete-picked',{},'danger')+'</div>':'')+
+    '<div class="board-body"><div class="board '+(focus?'focus-board':'')+'" data-focus="'+focus+'">'+
+    columns.map(lane).join('')+(focus?'':exceptionGroup)+'</div>'+
+    (inspector?'<aside class="inspector stack"><div class="row split"><h2>'+esc(inspector.company)+'</h2>'+iconButton('Close inspector','inspector-clear',{},'close')+'</div>'+card(inspector)+'</aside>':'')+
+    '</div></section>';
+}
+function jobView(job) {
+  if (!job) return page('job','Job record',empty(onlineReady?'Return to Funnel to choose a job.':'Loading job record.'));
+  const id = {id:job.id};
+  const review = job.status==='form-error' || job.status==='manual' || job.discoveryWork?.status==='needs_review';
+  const attached=active(store.session)&&store.session.jobId===job.id;
+  const primary = job.status==='human' ? button('Fix now','escalation-fix',id,'primary') :
+    attached ? button('View session','drive',id,'primary','play') :
+    (job.status==='queued'&&!jobClaim(job)) ? button('Drive','drive',id,'primary','play') :
+    job.linkState==='unverified' ? button('Re-validate','validate',id,'primary') :
+    review ? button('Retry discovery','discover',id,'primary') :
+    job.status==='ready' ? href(focusPath('ready'),'View in Funnel','control primary') : button('Retry discovery','discover',id,'primary');
+  const resume = store.resumes.find(item=>item.id===job.resumeId);
+  const history = [...job.history].reverse();
+  const handoffs=[...(taskCache.find(task=>task.id===job.taskId)?.handoffHistory??[])].reverse();
+  const validation = [...(job.discoverHistory ?? job.discoveryHistory ?? []), ...(job.validation ?? [])].reverse();
+  const control = [
+    ['Open Chrome review tab','review-tab'],['Continue discovery','continue-review'],['Recheck readiness','recheck'],
+    ['Application context','context']
+  ];
+  return '<section class="screen" data-screen="job">'+header(job.company || 'Job record',job.title,
+    pill(job.status)+tierBadge(hostInfo(job).tier)+primary, '#/funnel')+'<div class="content"><div class="job-layout"><div class="stack">'+
+    '<section class="panel stack"><div class="chips">'+[job.location,job.remote?'Remote':'',job.source,linkLabel(job)].map(chip).join('')+'</div>'+
+    external(job.url,job.url,'url record-url')+jobActions(job,false)+(native && workstationOnline?'<div class="actions">'+control.map(([name,action])=>button(name,action,id,'ghost')).join('')+
+      href('/workstation?jobTools='+encodeURIComponent(job.id),'Workstation job tools','control')+'</div>':'')+'</section>'+
+    '<section class="panel stack"><h2 class="label">Posting description</h2>'+
+    (job.description?'<div class="posting">'+esc(job.description)+'</div>':empty('Retry discovery to retrieve the posting description.'))+'</section>'+
+    '<section class="panel stack"><div class="row split"><h2 class="label">Discovered fields</h2><span class="mono muted">'+job.answers.length+'</span></div>'+fieldsView(job)+'</section>'+
+    '<section class="panel stack"><h2 class="label">Validation history</h2>'+
+    (job.link?.checkedAt||validation.length?'<ul class="timeline">'+[...(job.link?.checkedAt?[{label:linkLabel(job),at:job.link.checkedAt}]:[]),...validation].map(event=>'<li><span>'+esc(event.label??event.detail??event.reason??event.status??'Validation')+'</span><time class="time muted">'+esc(stamp(event.at??event.checkedAt??event.time))+'</time></li>').join('')+'</ul>':empty('Re-validate the link to start its history.'))+'</section>'+
+    '</div><div class="stack" style="align-content:start"><section class="panel stack"><h2 class="label">Status</h2><div class="row">'+pill(job.status)+
+    (['done','submitted'].includes(job.status)?' <time class="time">'+stamp(job.submittedAt??job.statusAt??job.updatedAt)+'</time>':'')+'</div>'+
+    '<div class="row"><span class="label">Claim</span>'+ (claimBadge(job)||'<span class="muted">Unclaimed</span>')+'</div>'+
+    (job.reason?'<p class="muted break">'+esc(job.reason)+'</p>':'')+
+    (handoffs.length?'<h2 class="label">Escalation history</h2><ul class="timeline">'+handoffs.map(handoff=>
+      '<li><span>'+esc(handoff.message??handoff.kind)+'</span><time class="mono muted">'+esc(stamp(handoff.at))+'</time></li>').join('')+'</ul>':'')+
+    '<h2 class="label">Timeline</h2><ul class="timeline">'+(history.length?history:[{label:'Added to funnel',at:job.createdAt}]).map(event=>
+      '<li><span>'+esc(event.label??event.status??'Updated')+'</span><time class="time muted">'+esc(stamp(event.at??event.time))+'</time></li>').join('')+'</ul></section>'+
+    '<section class="panel stack"><h2 class="label">Résumé</h2><div class="row split"><span>'+esc(resume?.name || (job.resumeId?'Attached résumé':'Using default résumé'))+'</span>'+
+    href('#/resume-pick/'+encodeURIComponent(job.id),'Choose résumé','control')+'</div></section>'+
+    '<form class="panel stack" data-form="notes" data-id="'+esc(job.id)+'"><h2 class="label">Notes</h2>'+
+    entry('Application notes','notes',store.ui.drafts['notes:'+job.id]?.notes ?? job.notes,{area:true})+
+    '<div><button type="submit">Save notes</button></div></form></div></div></div></section>';
+}
+function renderScreen(view) {
+  if (view.name==='funnel') return boardView(view);
+  if (view.name==='job') return jobView(getJob(view.id));
+  if (view.name==='drive') return driveView(getJob(view.id));
+  if (view.name==='find') return findView();
+  if (view.name==='import') return importsView();
+  if (view.name==='auto') return autoImportView();
+  if (view.name==='glance') return glanceView();
+  if (view.name==='add') return addView();
+  if (view.name==='csv') return csvView();
+  if (view.name==='kedster') return kedsterView();
+  return resumesView();
+}
+const draft = key => store.ui.drafts[key] ??= {};
+const upload = (label,action,extra={}) => button(label,action,extra,'drop-upload',action==='csv-file'?'csv':'resume');
+function addView() {
+  const data = draft('add');
+  return page('add','Add job','<form class="panel stack" data-form="add"><div class="field-grid">'+
+    entry('Posting URL','url',data.url,{type:'url',wide:true,required:true,placeholder:'https://…'})+
+    '<p class="muted wide" id="add-validation" role="status"></p>'+
+    entry('Title','title',data.title)+entry('Company','company',data.company)+
+    entry('Location','location',data.location ?? store.settings.location)+entry('Source','source',data.source)+
+    '<div class="entry wide"><span>Résumé</span>'+resumeChoice('add-resume',data.resumeId ?? '')+'</div>'+
+    entry('Notes','notes',data.notes,{wide:true,area:true})+'</div><div class="row">'+
+    '<button class="primary" type="submit" value="save">Save</button><button type="submit" value="validate">Save and validate</button>'+href('#/funnel','Cancel','control')+'</div></form>');
+}
+function resumeChoice(key,value,job) {
+  return choice(key,value,[['','Choose automatically by job title'],...store.resumes.map(item=>{
+    const suggested=job && item.titleKeywords?.some(word=>job.title.toLowerCase().includes(word.toLowerCase()));
+    return [item.id,item.name+(suggested?' · Suggested':'')];
+  })],'Résumé');
+}
+function findView() {
+  const data = draft('find');
+  const results = data.results ?? [];
+  const imported = new Set(store.jobs.map(job => urlKey(job.url)));
+  const pageSize = 20;
+  const index = Math.max(0, Math.min(data.page ?? 0,Math.ceil(results.length/pageSize)-1));
+  const items = results.slice(index*pageSize,(index+1)*pageSize);
+  return page('find','Find jobs',searchSessionBar()+'<form class="panel stack" data-form="find"><div class="field-grid">'+
+    entry('Titles','titles',data.titles,{placeholder:'Data Engineer, Analyst'})+
+    entry('Locations','locations',data.locations??store.settings.location,{placeholder:'Chicago, Remote'})+
+    entry('Sources','sources',data.sources,{wide:true,placeholder:native?'Greenhouse board tokens or URLs':'Job source or company'})+
+    '</div><div class="row">'+toggle('Remote only','remote',!!data.remote)+
+    '<button class="primary" type="submit">'+icon('search')+' Search</button></div></form>'+
+    (workstationOnline?collectForm(false):'')+
+    '<div class="row split"><div class="row"><h2>Results</h2><span class="count">'+results.length+'</span><span class="muted">'+(data.added??0)+' added</span></div>'+
+    (items.length?button('Add all on page','find-add-all',{},'primary'):'')+'</div>'+
+    (data.message?formError(data.message):'')+
+    (items.length?'<div class="results">'+items.map((result,i)=>{
+      const added = imported.has(urlKey(result.url));
+      return '<article class="card"><div class="result-info"><div class="company">'+esc(result.company)+'</div><h3>'+external(result.url,result.title)+'</h3>'+
+        '<div class="chips">'+[result.location,result.remote?'Remote':'',result.source].map(chip).join('')+'</div></div>'+
+        (added?'<span class="muted">Added</span>':button('Add','find-add',{index:index*pageSize+i},'','plus'))+'</article>';
+    }).join('')+'</div>':empty(data.searched?'Adjust the search to find matching jobs.':'Search for a title, location, or source.'))+
+    (results.length>pageSize?'<div class="row split">'+button('Previous','find-page',{delta:-1}).replace('<button ',index===0?'<button disabled ':'<button ')+
+    '<span class="mono muted">Page '+(index+1)+' of '+Math.ceil(results.length/pageSize)+'</span>'+
+    button('Next','find-page',{delta:1}).replace('<button ',index===Math.ceil(results.length/pageSize)-1?'<button disabled ':'<button ')+'</div>':''));
+}
+function csvView() {
+  const data = draft('csv');
+  const parsed = csvPreview(data);
+  const mapping = parsed.header.length ? '<div class="field-grid">'+csvFields.map(([key,label])=>
+    '<div class="entry"><span>'+label+'</span>'+choice('map-'+key,data.mapping?.[key]??autoColumn(parsed.header,key),
+      [['','Skip column'],...parsed.header.map((name,index)=>[index,name])],label)+'</div>').join('')+'</div>' : '';
+  return page('csv','Import CSV',importTabs('csv')+'<section class="panel stack">'+upload('Drop a CSV here or choose a file','csv-file')+
+    (data.fileName?'<span class="mono muted">'+esc(data.fileName)+'</span>':'')+
+    '<div class="field-grid"><div class="entry"><span>Delimiter</span>'+choice('csv-delimiter',data.delimiter??'auto',
+      [['auto','Detect automatically'],[',','Comma'],[';','Semicolon'],['tab','Tab'],['|','Pipe']],'Delimiter')+'</div>'+
+    '<div class="entry"><span>Encoding</span>'+choice('csv-encoding',data.encoding??'utf-8',[['utf-8','UTF-8'],['windows-1252','Windows-1252'],['utf-16le','UTF-16 LE'],['utf-16be','UTF-16 BE']],'Encoding')+'</div>'+
+    '<div class="entry"><span>Duplicate policy</span>'+choice('csv-policy',data.policy??'skip',[['skip','Skip duplicates'],['update','Update existing jobs']],'Duplicate policy')+'</div></div>'+
+    '<form class="stack" data-form="csv-text">'+entry('CSV text','text',data.text,{area:true,placeholder:'url,title,company,location'})+
+    '<div><button type="submit">Preview CSV</button></div></form></section>'+
+    (parsed.error?formError(parsed.error):'')+
+    (parsed.header.length?'<section class="panel stack"><h2 class="label">Column mapping</h2>'+mapping+
+    '<h2 class="label">First '+Math.min(5,parsed.rows.length)+' rows</h2><div class="table-scroll"><table><thead><tr>'+
+    parsed.header.map(name=>'<th scope="col">'+esc(name)+'</th>').join('')+'</tr></thead><tbody>'+
+    parsed.rows.slice(0,5).map(row=>'<tr>'+parsed.header.map((_,i)=>'<td>'+esc(row[i])+'</td>').join('')+'</tr>').join('')+
+    '</tbody></table></div><div class="row">'+button('Import '+parsed.importable.length,'import-csv',{},'primary','import').replace('<button ',parsed.importable.length?'<button ':'<button disabled ')+
+    '<span class="muted">'+parsed.duplicates+' duplicate'+(parsed.duplicates===1?'':'s')+' · '+parsed.invalid+' invalid</span></div></section>':''));
+}
+function kedsterView() {
+  const data = draft('kedster');
+  const known = new Set(store.jobs.map(job=>urlKey(job.url)));
+  const rows = data.rows ?? [];
+  const seen = new Set(), incoming = rows.filter(job=>{
+    const key = urlKey(job.url);
+    if (!key || known.has(key) || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return page('kedster','Import from Kedster',importTabs('kedster')+searchSessionBar()+'<form class="panel stack" data-form="kedster">'+
+    (native?'<p><span class="label">MCP endpoint</span><br><span class="mono break">'+esc(importSettings?.kedster?.endpoint||'Set a Kedster endpoint in Data & API')+'</span></p>':
+      entry('Endpoint','endpoint',data.endpoint??store.settings.kedster,{required:true,placeholder:'https://…/jobs'}))+
+    '<div class="row"><button type="submit" class="primary">Preview captures</button>'+
+    (native?href('#/settings/data','Data & API settings','control'):'')+'</div></form>'+
+    (data.message?formError(data.message):'')+
+    (data.rows?'<section class="panel stack"><div class="row split"><h2>Import preview</h2><span class="mono muted">'+rows.length+' fetched · '+(rows.length-incoming.length)+' skipped</span></div>'+
+    (incoming.length?'<ul class="timeline">'+incoming.slice(0,10).map(job=>'<li><span>'+esc(job.title)+'</span><span class="muted">'+esc(job.company)+'</span></li>').join('')+'</ul>':empty('Connect to an endpoint with new jobs.'))+
+    '<div>'+button('Import '+incoming.length,'import-kedster',{},'primary','import').replace('<button ',incoming.length?'<button ':'<button disabled ')+'</div></section>':''));
+}
+const importLinks = [['csv','Import CSV'],['kedster','Import from Kedster'],['auto','Auto-import']];
+function importTabs(selected='') {
+  return '<nav class="settings-tabs row" aria-label="Import options">'+importLinks.map(([id,label])=>
+    href('#/import/'+id,label,'control').replace('<a ',id===selected?'<a aria-current="page" ':'<a ')).join('')+'</nav>';
+}
+function searchSessionBar() {
+  if (!native || !searchAccess?.required) return '';
+  return '<section class="panel row split" aria-label="Search session"><span><strong>Search session</strong> <span class="muted">· '+
+    (searchAccess.active?'Active':'Closed')+'</span></span>'+
+    button(searchAccess.active?'End search session':'Start search session','search-access',{},searchAccess.active?'':'primary')+'</section>';
+}
+function importsView() {
+  return page('import','Import jobs',searchSessionBar()+'<div class="field-grid">'+[
+    ['csv','Import CSV','Upload a CSV, map its columns, and preview duplicates.'],
+    ['kedster','Import from Kedster','Review recent captures from your configured Kedster connection.'],
+    ['auto','Auto-import','Collect a job board now or schedule a saved source.']
+  ].map(([id,label,detail])=>'<section class="panel stack"><h2>'+label+'</h2><p class="muted">'+detail+'</p><div>'+
+    href('#/import/'+id,label,'control')+'</div></section>').join('')+'</div>',native?href('#/settings/data','Data & API','control'):'');
+}
+function collectForm(showHeading) {
+  const data=draft('collect');
+  return '<form class="panel stack" data-form="collect">'+(showHeading?'<h2>Collect a job board once</h2>':'')+
+    '<div class="field-grid">'+entry('Job board URL','url',data.url,{type:'url',required:true})+
+    entry('Maximum jobs','maxJobs',data.maxJobs??25,{type:'number',required:true})+'</div>'+
+    '<div><button type="submit" '+(searchAccess?.required&&!searchAccess.active?'disabled':'')+'>Import jobs from URL</button></div></form>';
+}
+function autoImportView() {
+  if (!native) return page('auto','Auto-import',importTabs('auto')+empty('Open FUNNEL in the workstation to configure automatic imports.'));
+  const config=importSettings?.auto;
+  const values=draft('auto-import');
+  const source=values.source??config?.source??'kedster';
+  const enabled=values.enabled??config?.enabled??false;
+  const status=config?.running?'Import running':config?.waitingForSession?'Waiting for a search session':config?.enabled?'Scheduled':'Off';
+  const last=config?.lastRun;
+  const sourceFields=source==='kedster'?'<div class="row wide"><span class="muted break">'+
+    esc(importSettings?.kedster.endpoint||'Kedster endpoint is unset')+'</span>'+href('#/settings/data','Configure Kedster','control')+'</div>':
+    source==='greenhouse'?entry('Greenhouse boards','boards',values.boards??config?.greenhouse.boards.join(', ')??'',{wide:true,required:true})+
+      entry('Titles','titles',values.titles??config?.greenhouse.titles.join(', ')??'')+entry('Locations','locations',values.locations??config?.greenhouse.locations.join(', ')??'')+
+      toggle('Remote only','auto-remote',values.remoteOnly??config?.greenhouse.remoteOnly??false):
+      entry('Job board URL','boardUrl',values.boardUrl??config?.board.url??'',{required:true,type:'url',wide:true})+
+      entry('Maximum jobs per run','maxJobs',values.maxJobs??config?.board.maxJobs??50,{type:'number'});
+  return page('auto','Auto-import',importTabs('auto')+searchSessionBar()+
+    '<section class="panel stack"><div class="row split"><h2>Schedule</h2>'+chip(status)+'</div>'+
+    '<form class="stack" data-form="auto-import"><div class="field-grid">'+
+    '<div class="entry"><span>Source</span>'+choice('auto-source',source,[['kedster','Kedster captures'],['greenhouse','Greenhouse boards'],['board','Job board URL']],'Auto-import source')+'</div>'+
+    entry('Interval in minutes','intervalMinutes',values.intervalMinutes??config?.intervalMinutes??30,{type:'number',required:true})+sourceFields+'</div>'+
+    '<div class="row">'+toggle('Run automatically','auto-enabled',enabled)+
+    '<button type="submit" value="save" class="primary">Save schedule</button><button type="submit" value="run" formnovalidate '+(config?.running||searchAccess?.required&&!searchAccess.active?'disabled':'')+'>Run saved source now</button></div></form>'+
+    (config?.nextRunAt?'<p class="mono muted">Next run · '+esc(stamp(config.nextRunAt))+'</p>':'')+
+    (last?'<p class="mono break">Last run · '+esc(stamp(last.finishedAt))+' · '+esc(last.error??((last.imported??0)+' imported · '+(last.skipped??0)+' skipped'))+'</p>':'')+'</section>'+
+    collectForm(true),href('#/settings/data','Data & API','control'));
+}
+function resumesView() {
+  const items = store.resumes;
+  return page('resumes','Résumés',upload('Drop a résumé here or choose a file','resume-file')+
+    (items.length?'<div class="stack">'+items.map(item=>'<section class="panel stack"><div class="row split"><div class="row"><h2 class="break">'+esc(item.name)+'</h2>'+
+    (item.isDefault?chip('Default'):'')+'</div>'+button('Download','resume-download',{id:item.id},'','import')+'</div>'+
+    '<div class="row">'+button('Rename','resume-rename',{id:item.id})+button('Replace file','resume-file',{id:item.id})+
+    (!item.isDefault?button('Set default','resume-default',{id:item.id}):'')+button('Delete','resume-delete',{id:item.id},'danger')+'</div></section>').join('')+'</div>':
+    empty('Upload a résumé to use it when filling an application.')));
+}
+function modalShell(title, html) {
+  return '<div class="dialog-head row split"><h2 id="modal-title">'+esc(title)+'</h2>'+
+    iconButton('Close','modal-close',{},'close')+'</div><div class="dialog-body stack">'+html+'</div>';
+}
+const settingsNames = [['general','General'],['bridge','Bridge'],['data','Data & API'],['answers','Answers'],['keys','Keyboard']];
+function dataSettingsView() {
+  if (!native) return empty('Open FUNNEL in the workstation to configure API connections.');
+  const data=importSettings;
+  return '<form class="stack" data-form="data-settings"><h3>Kedster import</h3>'+
+    entry('MCP endpoint','endpoint',data?.kedster.endpoint??'',{type:'url',placeholder:'http://127.0.0.1:3001/mcp'})+
+    '<label class="entry"><span>Job-client token · '+(data?.kedster.tokenConfigured?'Configured':'Unset')+'</span><input type="password" name="token" autocomplete="new-password" placeholder="Leave blank to preserve the current token"></label>'+
+    '<div class="row"><button type="submit" class="primary">Save connection</button>'+href('#/import/kedster','Preview captures','control')+'</div></form>'+
+    '<section class="stack"><h3>Workstation API</h3><div class="row">'+external(location.origin+'/api','API reference','control')+
+    href('#/settings/bridge','Session bridge','control')+href('#/import/auto','Auto-import','control')+'</div>'+
+    '<dl class="stack"><div><dt class="label">API and events</dt><dd class="mono break">'+esc(location.origin+'/api')+' · '+esc(data?.api?.eventsPath??'/api/events')+'</dd></div>'+
+    '<div><dt class="label">Data and profile</dt><dd class="mono break">'+esc(data?.api?.dataFile??'—')+' · '+esc(data?.api?.profilePath??'—')+'</dd></div>'+
+    '<div><dt class="label">OpenAI</dt><dd>'+ (data?.api?.openAIConfigured?'Configured in the workstation environment':'Key unset in the workstation environment')+'</dd></div></dl></section>';
+}
+function renderModal(route) {
+  if (route.name==='digest') {
+    const since=store.ui.digestSince??Date.now();
+    return modalShell('While you were away','<div class="stack">'+Object.entries(digestLabels).map(([kind,label])=>{
+      const rows=digestRows(since,kind);
+      const tiers=kind==='healed'&&rows.length?' · '+unique(rows.map(row=>'T'+tierNumber(row.tier))).join(', '):'';
+      return href('#/funnel?digest='+kind+'&since='+since,label+' · '+rows.length+tiers,'control');
+    }).join('')+'</div>');
+  }
+  if (route.name==='settings') {
+    const settings = store.settings;
+    const tabs = '<nav class="settings-tabs row" aria-label="Settings">'+settingsNames.map(([key,label])=>
+      href('#/settings/'+key,label,'control').replace('<a ',key===route.id?'<a aria-current="page" ':'<a ')).join('')+'</nav>';
+    let body = '';
+    if (route.id==='general') body = '<form class="stack" data-form="general"><div class="field-grid">'+
+      '<div class="entry"><span>Theme</span>'+choice('setting-theme',settings.theme,[['dark','Dark'],['light','Light']],'Theme')+'</div>'+
+      '<div class="entry"><span>Density</span>'+choice('setting-density',settings.density,[['standard','Standard'],['compact','Compact']],'Density')+'</div>'+
+      entry('Default location','location',settings.location)+entry('Autosave interval (ms)','autosave',settings.autosave,{type:'number'})+
+      '</div><div class="row split"><button class="primary" type="submit">Save settings</button>'+button('Reset data','reset',{},'danger')+'</div></form>';
+    if (route.id==='bridge') body = '<form class="stack" data-form="bridge"><div class="field-grid">'+
+      entry('Bridge URL','bridge',settings.bridge,{type:'url',wide:true})+entry('Port','port',settings.port,{type:'number'})+
+      '<div class="entry"><span>Reconnect policy</span>'+choice('setting-reconnect',settings.reconnect,[['auto','Automatic'],['manual','Manual']],'Reconnect policy')+'</div>'+
+      (native?'<div class="entry wide"><span>Connection</span>'+choice('setting-bridgeMode',settings.bridgeMode,[['workstation','Existing Chrome workstation'],['websocket','Session bridge']],'Connection')+'</div>':'')+
+      '</div><div class="row"><button class="primary" type="submit">Save and test</button>'+button('Test connection','bridge-test')+'</div>'+
+      '<p id="bridge-result" class="muted" role="status">'+esc(connectionMessage)+'</p></form>';
+    if (route.id==='data') body = dataSettingsView();
+    if (route.id==='answers') body = (store.answers.length?'<ul class="timeline">'+store.answers.map(answer=>
+      '<li><span>'+esc(answer.label)+' <span class="mono muted">'+esc(answer.key)+'</span></span>'+button('Edit','bank-edit',{id:answer.key})+'</li>').join('')+'</ul>':'')+
+      '<form class="stack" data-form="bank">'+entry('Key','key',draft('bank').key,{required:true})+
+      entry('Label','label',draft('bank').label,{required:true})+entry('Value','value',draft('bank').value,{area:true})+
+      toggle('Required','bank-required',!!draft('bank').required)+entry('Per-site overrides (one hostname=value per line)','overrides',draft('bank').overrides,{area:true})+
+      '<div class="row"><button type="submit" class="primary">Save answer</button>'+
+      (draft('bank').key?button('Delete answer','bank-delete',{},'danger'):'')+'</div></form>';
+    if (route.id==='keys') body = '<table><tbody>'+[
+      ['/','Focus search'],['j / k','Move between jobs'],['x','Toggle job selection'],['Enter','Open job'],
+      ['d','Drive queued or running job'],['Space','Pause or resume'],['Shift + S','Step'],
+      ['G','Open or leave Glance'],
+      ['Esc','Close dialog, exit Theater or focus, or confirm Abort'],['?','Open keyboard shortcuts']
+    ].map(([key,value])=>'<tr><th scope="row"><kbd>'+esc(key)+'</kbd></th><td>'+esc(value)+'</td></tr>').join('')+'</tbody></table>';
+    return modalShell('Settings',tabs+body);
+  }
+  if (route.name==='field') {
+    const job = getJob(route.id);
+    const field = job?.answers.find(answer=>answer.fieldId===route.field);
+    if (!field) return modalShell('Field answer',empty('Return to the job record to choose a discovered field.'));
+    return modalShell('Field answer','<form class="stack" data-form="field" data-id="'+esc(job.id)+'" data-field="'+esc(field.fieldId)+'">'+
+      '<h3 class="break">'+esc(field.label)+'</h3><p class="mono break">'+esc(field.selector || 'No mapped selector')+'</p>'+
+      entry('Prepared answer','value',draft('field:'+job.id+':'+field.fieldId).value??field.value,{area:true})+
+      '<div class="chips">'+chip('Source · '+(field.source||'—'))+chip('Confidence · '+(field.confidence == null?'—':typeof field.confidence==='number'?Math.round(field.confidence*(field.confidence<=1?100:1))+'%':field.confidence))+'</div>'+
+      '<div class="row"><button class="primary" type="submit">Save</button>'+button('Clear','field-clear')+button('Mark unmapped','field-unmap')+'</div></form>');
+  }
+  if (route.name==='resume-pick') {
+    const job = getJob(route.id);
+    return modalShell('Choose résumé',job?'<div class="row">'+resumeChoice('pick-resume',job.resumeId,job)+
+      upload('Upload for this job','resume-file',{job:job.id})+'</div>':empty('Open a job record to choose its résumé.'));
+  }
+  if (route.name==='takeover') {
+    const session = store.session?.id===route.id?store.session:null;
+    return modalShell('Take over',session?'<p>Continue in the existing Chrome tab, then return to Drive when you’re ready.</p>'+
+      '<p class="mono break">'+esc(session.tabTarget ?? getJob(session.jobId)?.url ?? 'Chrome tab')+'</p>'+
+      button('Focus Chrome tab','takeover-confirm',{},'primary','link'):empty('Open a live session to take over its tab.'));
+  }
+  if (route.name==='confirm') {
+    const confirm = store.ui.confirm?.kind===route.id ? store.ui.confirm : null;
+    return modalShell(['delete','abort','reset'].includes(route.id)?route.id[0].toUpperCase()+route.id.slice(1):'Confirm',confirm?
+      '<p>'+esc(confirm.message)+'</p><p class="mono muted">'+confirm.count+' affected</p>'+
+      '<div class="row">'+button('Cancel','modal-close')+button(confirm.label,'confirm-now',{},'danger')+'</div>':
+      empty('Return to the previous screen to choose an action.'));
+  }
+  return modalShell('Status','<dl class="stack"><div><dt class="label">Bridge</dt><dd>'+esc(connectionMessage)+'</dd></div>'+
+    '<div><dt class="label">Version</dt><dd class="mono">FUNNEL 2.0'+(bridgeVersion?' · Bridge '+esc(bridgeVersion):'')+'</dd></div>'+
+    '<div><dt class="label">Last frame</dt><dd class="mono">'+esc(stamp(store.session?.lastFrameAt))+'</dd></div></dl>'+
+    '<div class="row">'+button('Reconnect','bridge-test',{},'primary')+href('#/settings/bridge','Bridge settings','control')+
+    (native?href('#/settings/data','Data & API','control'):'')+'</div>');
+}
+const defaultSteps = [{label:'Open application'}, {label:'Fill prepared answers'}, {label:'Capture application'}, {label:'Review submission'}];
+const driveStates = {arming:'Arming',running:'Running',paused:'Paused',awaiting:'Awaiting you',error:'Error',done:'Done',stopped:'Queued',aborted:'Manual review'};
+function duration(session) {
+  const elapsed = session?.elapsed ?? 0;
+  const added = ['arming','running'].includes(session?.state) && session?.runningSince ? Date.now()-session.runningSince : 0;
+  const seconds = Math.floor(Math.max(0,elapsed+added)/1000);
+  return [Math.floor(seconds/3600),Math.floor(seconds/60)%60,seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
+}
+function driveView(job) {
+  if (!job) return page('drive','Drive',empty('Loading the job session.'));
+  const session = store.session?.jobId===job.id ? store.session : null;
+  const state = session?.state ?? 'arming';
+  return '<section class="screen drive" data-screen="drive" data-theater="'+store.ui.theater+'">'+
+    '<header class="page-head"><div class="heading"><div class="row">'+iconButton('Back to job','drive-back',{id:job.id},'back')+
+    '<div><div class="label">'+esc(job.company)+'</div><h1>'+esc(job.title)+'</h1></div>'+
+    '<span id="drive-tier">'+tierBadge(session?.tier??hostInfo(job).tier)+'</span><span id="drive-state">'+pill('running',driveStates[state]??state)+'</span>'+
+    '<time id="drive-time" class="mono" data-run-time>'+duration(session)+'</time><span id="drive-attempt" class="mono muted"></span></div>'+
+    '<div class="row">'+button(store.ui.theater?'Exit theater':'Theater','theater',{},'','expand')+
+      href('#/glance','Glance','control')+button('Take over','takeover',{},'')+'<span id="drive-head-controls" class="row"></span>'+button('Detach','detach',{},'')+'</div></div></header>'+
+    '<div class="drive-body"><aside class="drive-side" aria-label="Step plan"><h2 class="label">Plan</h2><ol id="drive-steps" class="steps"></ol></aside>'+
+    '<div class="drive-center"><div id="stage" class="stage"><canvas id="canvas" width="1280" height="800" aria-label="Live Chrome screencast"></canvas>'+
+    '<div id="stage-empty" class="stage-empty"></div><div id="attention-box" class="attention-box" hidden><span></span></div></div>'+
+    '<div id="drive-answer" class="answer-bar"></div><div id="drive-controls" class="row"></div></div>'+
+    '<aside class="drive-side run-panel" aria-label="Telemetry"><div id="drive-telemetry" class="telemetry stack"></div><h2 class="label">Run log</h2><ol id="drive-log" class="log mono"></ol>'+
+    '<h2 class="label">Screenshots</h2><div id="drive-shots" class="shot-strip"></div><div id="drive-enlarged"></div></aside></div><div id="drive-tray">'+escalationTray()+'</div></section>';
+}
+let connected = false;
+let connectionMessage = 'Bridge disconnected';
+let bridgeVersion = '';
+let socket = null;
+let events = null;
+let streamSession = '';
+let retryTimer;
+let syncTimer;
+let arming = '';
+let liveFrame = null;
+let frameSequence = 0;
+let maxRun = 1;
+let runner = null;
+let taskCache = [];
+let importSettings = null;
+let searchAccess = null;
+let operationsData = {hosts:{},events:[]};
+let claims = [];
+let thumbnail = null;
+let workstationSnapshot = '';
+const settingsEndpoint = () => {
+  const clean = safeURL(store.settings.bridge);
+  if (!clean) throw Error('Enter an HTTP or HTTPS bridge URL.');
+  const url = new URL(clean);
+  if (store.settings.port) url.port = store.settings.port;
+  return url.href.replace(/\/$/,'');
+};
+const workstationMode = () => native && store.settings.bridgeMode==='workstation';
+async function request(url,method='GET',body,timeout=10000) {
+  const response = await fetch(url,{
+    method, headers:body===undefined ? {} : {'Content-Type':'application/json'},
+    body:body===undefined ? undefined : JSON.stringify(body), signal:AbortSignal.timeout(timeout)
+  });
+  const data = response.status===204 ? {} : await response.json().catch(()=>({}));
+  if (!response.ok) throw new Error(data.error || 'Request failed · HTTP '+response.status);
+  return data;
+}
+const api = (endpoint,method,body,timeout) => request(endpoint,method,body,timeout);
+const bridge = (endpoint,method,body) => request(settingsEndpoint()+endpoint,method,body);
+function setImportSettings(data) {
+  importSettings={...importSettings,...data};
+  if (data.api?.searchSession) searchAccess=data.api.searchSession;
+}
+const importSettingsPath='/api/funnel/import-settings';
+function statusLine(value, online) {
+  connected = online;
+  connectionMessage = value;
+  const result = $('#bridge-result');
+  if (result) result.textContent = value;
+  if (current?.name==='status') modal.innerHTML = renderModal(current);
+  if (current) railView(routeInfo(screen) ?? {name:'funnel'});
+}
+function mergeRemote(rawJobs) {
+  const byId = new Map(store.jobs.map(job=>[job.id,job]));
+  store.jobs = rawJobs.map(raw=>{
+    const next = normalizeJob(raw);
+    const old = byId.get(next.id);
+    if (!old) return next;
+    const localFields = old.localFields ?? {};
+    const keepReviewOverride=old.keepReviewOverride && ['In Progress','Queued','Ready','Needs Review'].includes(next.stage);
+    const stageOverride=!next.driveOnly&&(old.stage===next.stage || keepReviewOverride)?old.stageOverride:undefined;
+    return {...next, status:stageOverride??next.status,stageOverride,keepReviewOverride,localFields,screenshots:old.screenshots,
+      history:old.history, timestamps:old.timestamps,
+      source:old.sourceOverride??next.source,sourceOverride:old.sourceOverride,
+      answers:next.answers.map(field=>({...field,...localFields[field.fieldId]}))};
+  });
+  const ids = new Set(store.jobs.map(job=>job.id));
+  store.ui.selected = store.ui.selected.filter(id=>ids.has(id));
+  save();
+}
+async function syncWorkstation(includeResumes=false, paint=true) {
+  if (!native) return;
+  const list = await api('/api/funnel');
+  workstationOnline = true;
+  maxRun = Number(list.maxRun) || 1;
+  const snapshot=JSON.stringify([list.jobs,list.operations,list.claims]);
+  const changed=snapshot!==workstationSnapshot;
+  workstationSnapshot=snapshot;
+  operationsData=list.operations??operationsData;
+  claims=list.claims??claims;
+  if (changed) mergeRemote(list.jobs);
+  if (includeResumes) {
+    const resumes = await api('/api/funnel/resumes').catch(()=>null);
+    if (resumes) {
+      store.resumes = (Array.isArray(resumes)?resumes:resumes.resumes??resumes.options??[]).filter(item=>!item.archived)
+        .map(item=>({...item,id:item.id,name:item.name??item.label??item.filename??item.id,isDefault:item.isDefault??item.default}));
+      save();
+    }
+  }
+  if (paint && (changed||includeResumes) && current?.mode==='screen') {
+    if (current.name==='drive') paintDrive();
+    else repaint();
+  }
+}
+function scheduleSync() {
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(()=>syncWorkstation(false).catch(()=>{}),350);
+}
+function disconnectStream() {
+  clearTimeout(retryTimer);
+  streamSession = '';
+  if (socket) { const old=socket; socket=null; old.close(); }
+  if (events) { events.close(); events=null; }
+}
+function sessionState(session, state) {
+  if (!state || session.state===state) return;
+  const normal = String(state).toLowerCase().replace(/_/g,' ');
+  state = ({'awaiting you':'awaiting','awaiting approval':'awaiting','in progress':'running',complete:'done',aborted:'aborted'})[normal] ?? normal;
+  if (session.state===state) return;
+  if (session.runningSince) session.elapsed += Date.now()-session.runningSince;
+  session.runningSince = ['arming','running'].includes(state)?Date.now():null;
+  session.state=state;
+  if (['done','error','stopped','aborted'].includes(state)) session.endedAt??=now();
+  else delete session.endedAt;
+  save();
+}
+function logEntry(session,entry) {
+  const text = typeof entry==='string'?entry:entry?.message??entry?.text;
+  if (!text) return;
+  const time = entry?.time??entry?.at??entry?.timestamp??now();
+  const last = session.log.at(-1);
+  if (last?.time===time && last?.message===text) return;
+  session.log.push({time,message:text,shot:entry?.screenshotIndex??entry?.shot});
+  save();
+}
+function applyTask(task) {
+  const session = store.session;
+  if (!session || session.transport!=='workstation' || task?.id!==session.id) return;
+  const handoff=task.handoffHistory?.at(-1);
+  const operatorPause=task.status==='awaiting_approval' && (handoff?.kind==='operator-pause' || /operator pause|paused by|paused in/i.test(String(task.attention??'')));
+  const state = operatorPause?'paused':({idle:'stopped',paused:'stopped',queued:'arming',running:'running',awaiting_approval:'awaiting',done:'done',failed:'error',cancelled:task.driveTermination==='abort'?'aborted':'stopped'})[task.status];
+  if (session.state==='aborted'&&state==='stopped') return;
+  session.managed=task.driveOnly===true;
+  session.tier=task.driveTier??session.tier;
+  session.verified=task.driveVerified===true;
+  if (task.driveStartedAt) session.startedAt=task.driveStartedAt;
+  sessionState(session,state);
+  if (task.attention) session.attention = {label:typeof task.attention==='string'?task.attention:task.attention.message??'Waiting for you in Chrome.',code:handoff?.kind};
+  else if (session.state!=='awaiting') session.attention = null;
+  if (task.actions?.length) {
+    session.steps = task.actions.map(action=>({label:action.label??action.type[0].toUpperCase()+action.type.slice(1),state:action.status}));
+    const step = task.actions.findIndex(action=>['running','pending','queued'].includes(action.status));
+    session.step = step < 0 ? Math.max(0,task.actions.length-1) : step;
+  }
+  if (runner?.pageTaskId===task.id) session.tabTarget = runner.url;
+  for (const image of task.reviewScreenshots??[]) addShot(session,{...image,url:tasksAPI(task.id,'/screenshots/'+encodeURIComponent(image.id))});
+  if (task.status==='failed') logEntry(session,{message:task.error??'Application preparation failed.',time:task.updatedAt});
+  save();
+  paintDrive();
+}
+function connectEvents() {
+  if (!native || events) return;
+  events = new EventSource('/api/events');
+  events.onopen = () => { if (workstationMode()) statusLine('Chrome workstation connected',true); };
+  events.onerror = () => { if (workstationMode()) statusLine('Chrome workstation disconnected',false); };
+  const payload = handler => event => { try { handler(JSON.parse(event.data)); } catch (error) { console.warn(error); } };
+  events.addEventListener('frame',payload(frame=>{
+    if (store.session?.transport==='workstation' && frame?.taskId===store.session.id) receiveFrame(frame);
+  }));
+  events.addEventListener('state',payload(value=>{
+    runner = value;
+    const session = store.session;
+    if (session?.transport==='workstation' && runner.pageTaskId===session.id) session.tabTarget=runner.url;
+    if (!active(session) && workstationMode()) attachCurrentWorkstationRun().catch(()=>{});
+    scheduleSync();
+  }));
+  events.addEventListener('log',payload(entry=>{
+    const session=store.session;
+    if (session?.transport==='workstation' && (entry.taskId===session.id || !entry.taskId && runner?.running===session.id)) {
+      logEntry(session,entry);
+      paintDrive();
+    }
+  }));
+  events.addEventListener('task',payload(task=>{
+    taskCache = [...taskCache.filter(item=>item.id!==task.id),task];
+    applyTask(task);
+    scheduleSync();
+  }));
+  events.addEventListener('job',scheduleSync);
+  events.addEventListener('operations',payload(value=>{operationsData=value; scheduleSync();}));
+  events.addEventListener('search-session',payload(value=>{
+    searchAccess=value;
+    if (['auto','import','kedster','find'].includes(current?.name)) repaint();
+  }));
+  events.addEventListener('imports',payload(value=>{
+    setImportSettings(value);
+    if (current?.name==='auto') repaint();
+  }));
+}
+async function attachCurrentWorkstationRun() {
+  const taskId=runner?.running??runner?.awaitingApproval;
+  if (!taskId) return;
+  const job=store.jobs.find(item=>item.taskId===taskId);
+  if (!job || active(store.session)) return;
+  const task=await api(tasksAPI(job.taskId));
+  if (active(store.session) || !['queued','running','awaiting_approval'].includes(task.status)) return;
+  store.session=createSession(job,'workstation',task.id);
+  applyTask(task);
+  if (current?.name==='funnel') repaint();
+}
+function connectSocket(session) {
+  if (!session?.id || socket && streamSession===session.id) return;
+  if (socket) { const old=socket; socket=null; old.close(); }
+  const address = new URL(settingsEndpoint()+'/session/'+encodeURIComponent(session.id));
+  address.protocol = address.protocol==='https:'?'wss:':'ws:';
+  const ws = new WebSocket(address);
+  socket=ws;
+  streamSession=session.id;
+  ws.onopen=()=>{ if (socket===ws) { statusLine('Session bridge connected',true); paintDrive(); } };
+  ws.onmessage=event=>{
+    if (socket!==ws || store.session!==session) return;
+    if (typeof event.data!=='string') { receiveFrame(event.data); return; }
+    try { applyBridgeMessage(session,JSON.parse(event.data)); } catch (error) { console.warn(error); }
+  };
+  ws.onclose=()=>{
+    if (socket!==ws) return;
+    socket=null;
+    liveFrame=null;
+    statusLine('Session bridge disconnected',false);
+    paintDrive();
+    if (store.settings.reconnect==='auto' && active(session)) retryTimer=setTimeout(()=>connectSocket(session),2000);
+  };
+}
+function applyBridgeMessage(session, message) {
+  const type=message.type??message.event;
+  if (type==='frame' || message.frame && !message.state) {
+    receiveFrame(message.frame??(message.data && typeof message.data==='object'?message.data:message));
+    return;
+  }
+  const payload=message.session??(message.data && typeof message.data==='object'?message.data:message);
+  const state=typeof payload.state==='string'?payload.state:payload.state?.status??payload.status;
+  if (state) sessionState(session,state);
+  if (Array.isArray(payload.steps)) session.steps=payload.steps;
+  if (Number.isInteger(payload.step)) session.step=payload.step;
+  if (Number.isFinite(payload.elapsed)) { session.elapsed=payload.elapsed; if (session.runningSince) session.runningSince=Date.now(); }
+  if (payload.version) bridgeVersion=payload.version;
+  for (const key of ['tier','attempts','reresolves','verified','journal','ladder','strikes']) {
+    if (Object.hasOwn(payload,key)) session[key]=payload[key];
+  }
+  if (payload.tabTarget) session.tabTarget=payload.tabTarget;
+  if (payload.cursor) session.cursor=payload.cursor;
+  if (payload.attention || ['unmapped','captcha','sign-in','validation'].includes(type)) {
+    session.attention=payload.attention??payload;
+    sessionState(session,'awaiting');
+  } else if (state && session.state!=='awaiting') session.attention=null;
+  if (type==='log') logEntry(session,payload);
+  (Array.isArray(payload.log)?payload.log:[]).forEach(entry=>logEntry(session,entry));
+  if (type==='screenshot' || payload.screenshot) addShot(session,payload.screenshot??payload);
+  if (message.frame) receiveFrame(message.frame);
+  const job=getJob(session.jobId);
+  if (session.state==='running' && job?.status==='queued') setJob(job,'running');
+  if (session.state==='done' && job) setJob(job,payload.submitted?'submitted':'done');
+  if (session.state==='error' && job) setJob(job,'form-error');
+  save();
+  paintDrive();
+}
+function imageSource(value) {
+  if (typeof value!=='string' || !value) return '';
+  if (/^data:image\/(jpeg|png|webp);base64,[a-z0-9+/=]+$/i.test(value)) return value;
+  if (/^[a-z0-9+/=]+$/i.test(value)) return 'data:image/jpeg;base64,'+value;
+  const parsed=safeURL(value);
+  if (parsed) return parsed;
+  if (value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')) {
+    return (store.session?.transport==='workstation'?location.origin:settingsEndpoint())+value;
+  }
+  return '';
+}
+function receiveFrame(frame) {
+  const session=store.session;
+  if (!session) return;
+  if (frame instanceof Blob) {
+    const target=session.id;
+    const reader=new FileReader();
+    reader.onload=()=>{ if (store.session?.id===target) receiveFrame({data:String(reader.result).split(',').at(-1)}); };
+    reader.readAsDataURL(frame);
+    return;
+  }
+  const source=imageSource(frame?.data??frame?.image??frame?.src??frame);
+  if (!source) return;
+  liveFrame={source,cursor:frame?.cursor,sessionId:session.id};
+  if (thumbnail?.sessionId!==session.id || Date.now()-thumbnail.at>=10000) {
+    thumbnail={source,at:Date.now(),sessionId:session.id};
+    $$('[data-frame-job]',app).filter(image=>image.dataset.frameJob===session.jobId).forEach(image=>{image.src=source;image.hidden=false;});
+  }
+  const last=session.lastFrameAt;
+  session.lastFrameAt=frame?.time??Date.now();
+  if (!last || Date.now()-new Date(last).getTime()>1000) save();
+  drawFrame();
+}
+function drawFrame() {
+  const canvas=$('#canvas');
+  const session=store.session;
+  if (!canvas || !liveFrame || liveFrame.sessionId!==session?.id) return;
+  const frame=liveFrame;
+  const seq=++frameSequence;
+  const image=new Image();
+  image.onload=()=>{
+    if (seq!==frameSequence || !canvas.isConnected) return;
+    canvas.width=image.naturalWidth;
+    canvas.height=image.naturalHeight;
+    const ctx=canvas.getContext('2d');
+    ctx.drawImage(image,0,0);
+    const cursor=frame.cursor??session.cursor;
+    if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
+      ctx.beginPath();
+      ctx.arc(cursor.x,cursor.y,5,0,Math.PI*2);
+      ctx.lineWidth=1;
+      ctx.strokeStyle='#F5F7FF';
+      ctx.stroke();
+    }
+    $('#stage-empty').hidden=true;
+    attentionOverlay(session);
+  };
+  image.src=frame.source;
+}
+function attentionOverlay(session) {
+  const box=$('#attention-box');
+  const stage=$('#stage');
+  const canvas=$('#canvas');
+  if (!box || !stage || !canvas) return;
+  stage.classList.toggle('awaiting',session?.state==='awaiting');
+  stage.classList.toggle('escalated',session?.state==='awaiting'&&getJob(session.jobId)?.status==='human');
+  const attention=session?.attention;
+  const bounds=attention?.bounds??attention?.rect??attention?.box;
+  if (!bounds || !['x','y','width','height'].every(key=>Number.isFinite(bounds[key]))) { box.hidden=true; return; }
+  const scale=Math.min(canvas.clientWidth/canvas.width,canvas.clientHeight/canvas.height);
+  const frameWidth=canvas.width*scale,frameHeight=canvas.height*scale;
+  const normalized=bounds.normalized===true;
+  box.style.left=((canvas.clientWidth-frameWidth)/2+bounds.x*(normalized?frameWidth:scale))+'px';
+  box.style.top=((canvas.clientHeight-frameHeight)/2+bounds.y*(normalized?frameHeight:scale))+'px';
+  box.style.width=(bounds.width*(normalized?frameWidth:scale))+'px';
+  box.style.height=(bounds.height*(normalized?frameHeight:scale))+'px';
+  box.firstElementChild.textContent=attention.label??attention.selector??'Field needs attention';
+  box.hidden=false;
+}
+function hud(id,html) {
+  const el=$('#'+id);
+  if (el && el.dataset.markup!==html) { el.innerHTML=html; el.dataset.markup=html; }
+}
+function driveTelemetry(session,job) {
+  const info=hostInfo(job);
+  const budget=(name,value,max)=>'<div class="stack"><div class="row split"><span>'+name+'</span><span class="mono">'+
+    (Number.isFinite(value)?value:'—')+'/'+max+'</span></div>'+(Number.isFinite(value)?'<progress class="meter" max="'+max+'" value="'+Math.min(max,value)+'" aria-label="'+name+'"></progress>':'')+'</div>';
+  const journal=Array.isArray(session?.journal)?session.journal:[];
+  const ladder=Array.isArray(session?.ladder)?session.ladder:[];
+  return '<h2 class="label">Run budgets</h2>'+budget('Attempts this step',session?.attempts,3)+budget('Re-resolves',session?.reresolves,2)+
+    budget('Host strikes',info.strikes??0,3)+'<h2 class="label">Host stats</h2><p class="mono break">'+esc(jobHost(job)||'—')+'</p>'+
+    '<p class="mono">'+(info.clean??0)+' clean · '+(info.heals??0)+' healed today · '+(info.escalations??0)+' escalated today<br>Last heal · '+
+    (info.lastHealTier==null?'—':'T'+tierNumber(info.lastHealTier))+'</p><h2 class="label">Heal journal</h2>'+
+    (journal.length?'<ul class="timeline mono">'+journal.map(entry=>'<li><span>'+esc(entry.message??[entry.step,entry.oldSelector,entry.newSelector].filter(Boolean).join(' → '))+
+      '</span><span>'+esc(entry.tier??'')+(entry.verified?' ✓':'')+'</span></li>').join('')+'</ul>':'<p class="muted">No verified heals recorded.</p>')+
+    '<h2 class="label">Selector ladder</h2>'+(ladder.length?'<ol class="steps mono">'+ladder.map(entry=>
+      '<li class="'+(entry.tried?'done':entry.active?'current':'')+'">'+(entry.active?'▸ ':'')+esc(entry.label??entry.selector??entry)+'</li>').join('')+'</ol>':
+      '<p class="muted">No resolver trace from this session.</p>');
+}
+function paintDrive() {
+  if (!$('#stage')) return;
+  const session=store.session?.jobId===routeInfo(screen)?.id?store.session:null;
+  if ($('#drive-time')) $('#drive-time').textContent=duration(session);
+  const state=session?.state??'arming';
+  const job=getJob(session?.jobId??routeInfo(screen)?.id);
+  hud('drive-tier',tierBadge(session?.tier??hostInfo(job).tier));
+  hud('drive-state',pill(state==='awaiting'?'human':state==='error'?'form-error':state==='done'?'done':'running',
+    (state==='awaiting'?'! Needs Human':driveStates[state]??state)+(state==='done'?' · '+formatTime(session?.endedAt??Date.now()):'')));
+  hud('drive-attempt',Number.isFinite(session?.attempts)?'Attempts '+session.attempts+'/3':'');
+  const steps=session?.steps??defaultSteps;
+  const completed=steps.filter(step=>step.state==='done'||step.state==='verified').length;
+  hud('drive-steps',(completed>5?'<li class="muted">✓ '+completed+' completed steps</li>':'')+steps.map((step,index)=>{
+    const label=typeof step==='string'?step:step.label??step.name??'Step';
+    const done=['done','verified'].includes(step.state);
+    if (done&&completed>5) return '';
+    const glyph=({verified:'✓',healed:'↻',escalated:'!',skipped:'–',done:'✓',failed:'!'})[step.state]??(index===session?.step?'▸':'·');
+    return '<li>'+button(glyph+' '+label+(step.tier?' · '+step.tier:''),'step-jump',{index,kind:done?'retry':'skip'},done?'done':index===session?.step?'current':step.state==='healed'?'healed':'')
+      .replace('<button ',(index===session?.step||!session?.id||session.transport==='workstation')?'<button disabled ':'<button title="'+(done?'Retry from here':'Skip to here')+'" ')+'</li>';
+  }).join(''));
+  const stageEmpty=$('#stage-empty');
+  const hasFrame=liveFrame && session && liveFrame.sessionId===session.id;
+  const workstation=workstationMode();
+  const command=workstation?'npm start':'Connect a session bridge at '+store.settings.bridge+(store.settings.port?':'+store.settings.port:'');
+  stageEmpty.hidden=Boolean(hasFrame && connected);
+  hud('stage-empty',session?.id&&connected?'<strong>Waiting for Chrome</strong><span class="muted">Waiting for the first frame.</span>':
+    '<strong>No session</strong><span class="mono">'+esc(command)+'</span><div class="row">'+button('Copy','copy-command',{},'','copy')+
+    (workstation?'':button('Arm session','arm-again',{},'primary','play'))+'</div>');
+  const step=steps[session?.step ?? 0];
+  const answer=job?.answers.find(field=>field.fieldId===(session?.attention?.fieldId??step?.fieldId));
+  hud('drive-answer','<div class="row split"><strong class="break">'+esc(session?.attention?.label??answer?.label??step?.label??'Prepared answer')+
+    '</strong><span class="mono">'+esc(session?.attention?.answer??answer?.value??step?.answer??'—')+'</span>'+tierBadge(session?.tier??hostInfo(job).tier)+
+    '<span class="mono">'+(session?.verified||step?.verified?'✓ Verified':'· Read-back pending')+'</span></div>'+
+    (state==='awaiting'&&job?'<div class="row">'+button('Fix now','manual-fill',{},'primary')+
+    optionalSkip(job,'skip-field')+button('Park job','escalation-park',{id:job.id})+'</div>':''));
+  const controls=[['Step','step'],['Capture','capture'],['Mark done','mark-done'],['Skip field','skip-field']];
+  hud('drive-controls',controls.map(([label,action])=>{
+    const unavailable=!session?.id || (session.transport==='workstation'&&['mark-done','step'].includes(action)) ||
+      (session?.managed&&action==='skip-field'&&session.attention?.code!=='optional-field');
+    return button(action==='pause'&&['paused','awaiting'].includes(state)?'Resume':label,action,{},action==='abort'?'danger':'')
+      .replace('<button ',unavailable?'<button disabled ':'<button ');
+  }).join(''));
+  hud('drive-head-controls',[['Pause','pause'],['Stop','stop'],['Abort','abort']].map(([label,action])=>
+    button(action==='pause'&&['paused','awaiting'].includes(state)?'Resume':label,action,{},action==='abort'?'danger':'')
+      .replace('<button ',session?.id&&active(session)?'<button ':'<button disabled ')).join(''));
+  hud('drive-telemetry',driveTelemetry(session,job));
+  hud('drive-tray',escalationTray());
+  const log=session?.log??[];
+  hud('drive-log',log.length?log.map(entry=>'<li><span>'+esc(entry.message)+(entry.shot==null?'':' '+button('#'+(Number(entry.shot)+1),'show-shot',{index:entry.shot},'ghost'))+
+    '</span><time>'+esc(formatTime(entry.time))+'</time></li>').join(''):'<li class="muted">Run events appear here.</li>');
+  const shots=session?.screenshots??[];
+  hud('drive-shots',shots.map((shot,i)=>'<button type="button" data-action="show-shot" data-index="'+i+'" aria-label="Show screenshot '+(i+1)+'"><img src="'+esc(imageSource(shot.src))+'" alt=""><span class="mono">'+esc(formatTime(shot.time))+'</span></button>').join(''));
+  const enlarged=shots[session?.expandedShot];
+  hud('drive-enlarged',enlarged?'<img class="shot-big" src="'+esc(imageSource(enlarged.src))+'" alt="Selected application screenshot">':'');
+  if (hasFrame) drawFrame();
+  attentionOverlay(session);
+}
+setInterval(()=>{
+  $$('[data-run-time]').forEach(time=>{time.textContent=duration(store.session);});
+  $$('[data-job-age]').forEach(time=>{time.textContent=elapsedSince(time.dataset.jobAge);});
+},1000);
+function createSession(job,transport,id='') {
+  const startedAt=now();
+  return {id,jobId:job.id,transport,state:'arming',step:0,steps:defaultSteps,startedAt,elapsed:0,tier:hostInfo(job).tier,
+    runningSince:Date.now(),screenshots:[],log:[],attention:null};
+}
+async function testBridge() {
+  if (workstationMode()) {
+    const state=await api('/api/state');
+    runner=state.runner;
+    connectEvents();
+    statusLine('Chrome workstation connected',true);
+    return;
+  }
+  const status=await bridge('/status');
+  bridgeVersion=status.version??'';
+  statusLine('Session bridge connected',true);
+  if (store.session?.transport==='websocket' && store.session.id) connectSocket(store.session);
+}
+async function activateRouteDrive(id, retry=false) {
+  const job=getJob(id);
+  if (!job || arming===id) return;
+  let session=store.session;
+  if (session?.jobId===id && session.id && !retry && (active(session) || allowDrive!==id)) {
+    if (session.transport==='websocket' && active(session)) connectSocket(session);
+    else if (session.transport==='workstation') connectEvents();
+    return;
+  }
+  if (active(session) && session.jobId!==id) { notify('Detach or finish the current run before driving another job.'); return; }
+  if (!['queued','running','human'].includes(job.status)) return;
+  if (!retry && session?.jobId===id && session.state==='error') return;
+  arming=id;
+  session=createSession(job,workstationMode()?'workstation':'websocket');
+  store.session=session;
+  liveFrame=null;
+  save();
+  paintDrive();
+  try {
+    if (session.transport==='workstation') {
+      const {task}=await api(jobAPI(id,'/drive'),'POST');
+      session.id=task.id;
+      applyTask(task);
+      const state=await api('/api/state');
+      runner=state.runner;
+      taskCache=state.tasks;
+      applyTask(state.tasks.find(task=>task.id===session.id));
+      state.logs.filter(entry=>entry.taskId===session.id).forEach(entry=>logEntry(session,entry));
+      if (state.frame?.taskId===session.id) receiveFrame(state.frame);
+      statusLine('Chrome workstation connected',true);
+      connectEvents();
+    } else {
+      const resume=store.resumes.find(item=>item.id===job.resumeId)||store.resumes.find(item=>item.isDefault);
+      const hostname=new URL(safeURL(job.url)).hostname;
+      const answers=job.answers.map(field=>{
+        const saved=store.answers.find(value=>value.key===field.fieldId);
+        return {...field,value:field.value||saved?.overrides?.[hostname]||saved?.value||''};
+      });
+      const response=await bridge('/session','POST',{jobId:job.id,answers,...(resume?{resumeId:resume.id}:{})});
+      if (!response.sessionId) throw Error('The bridge did not return a session ID.');
+      session.id=String(response.sessionId);
+      applyBridgeMessage(session,response);
+      connectSocket(session);
+    }
+    logEntry(session,'Attached to Chrome session.');
+  } catch (error) {
+    sessionState(session,'error');
+    logEntry(session,error.message);
+    if (session.transport==='workstation') {
+      notify(error.message);
+      if (routeInfo(screen)?.name==='drive') navigate(jobPath(id),true);
+    } else statusLine(error.message,false);
+  } finally {
+    arming='';
+    allowDrive='';
+    save();
+    paintDrive();
+  }
+}
+function addShot(session,result) {
+  const raw=result?.src??result?.url??result?.data??result?.image??result;
+  const src=imageSource(raw);
+  if (!src) return;
+  const shot={src,time:result?.time??result?.capturedAt??now(),id:result?.id};
+  if (shot.id && session.screenshots.some(item=>item.id===shot.id)) return;
+  session.screenshots.push(shot);
+  logEntry(session,{message:'Screenshot saved',time:shot.time,shot:session.screenshots.length-1});
+  save();
+}
+async function capture(session=store.session) {
+  if (!session?.id) throw Error('Open a live session to capture its screen.');
+  const response=session.transport==='workstation'?
+    await api(tasksAPI(session.id,'/screenshots'),'POST'):
+    await bridge('/capture','POST',{sessionId:session.id});
+  if (session.transport==='workstation') response.url=tasksAPI(session.id,'/screenshots/'+encodeURIComponent(response.id));
+  addShot(session,response.screenshot??response);
+  paintDrive();
+  notify('Screenshot saved.');
+}
+async function runControl(action, body={}) {
+  const session=store.session;
+  if (!session?.id) throw Error('No session is attached.');
+  const job=getJob(session.jobId);
+  if (session.transport==='workstation') {
+    if (session.managed) {
+      const controlled=action==='pause'&&['paused','awaiting'].includes(session.state)?'resume':action==='skip-field'?'skip':action;
+      if (controlled!=='detach') {
+        if (!['pause','resume','stop','abort','skip','takeover'].includes(controlled)) throw Error('This Drive action is unavailable for the current session.');
+        const {task}=await api(jobAPI(session.jobId,'/drive/'+controlled),'POST',body,60000);
+        applyTask(task);
+        if (controlled==='abort') sessionState(session,'aborted');
+        if (controlled==='stop') sessionState(session,'stopped');
+        await syncWorkstation(false,false);
+      }
+      logEntry(session,controlled==='detach'?'Run detached':'Drive control · '+controlled);
+      paintDrive();
+      return;
+    }
+    const taskPath=tasksAPI(session.id);
+    if (action==='takeover') await api(taskPath+'/focus','POST');
+    if (action==='pause') {
+      const resume=['paused','awaiting'].includes(session.state);
+      if (resume && !/operator|paused/i.test(session.attention?.label??'')) throw Error('Use Fill manually to resolve the current blocker in Chrome.');
+      const task=await api(taskPath+(resume?'/approve':'/pause'),'POST');
+      applyTask(task);
+    }
+    if (action==='step') {
+      if (session.state!=='awaiting' || !/operator|paused/i.test(session.attention?.label??'')) {
+        throw Error('Pause the workstation run before continuing its current step.');
+      }
+      applyTask(await api(taskPath+'/approve','POST'));
+    }
+    if (action==='abort') {
+      try { await capture(session); } catch { /* The workstation can refuse gated-page captures. */ }
+      await api(taskPath+'/stop','POST');
+      sessionState(session,'aborted');
+      setJob(job,'manual','Aborted in Drive · inspect the Chrome tab.');
+      if (job) { job.stageOverride='manual'; job.keepReviewOverride=true; }
+    }
+    if (action==='stop') {
+      await api(taskPath+'/stop','POST');
+      sessionState(session,'stopped');
+      await syncWorkstation(false,false);
+    }
+  } else {
+    const verb=['skip-field','mark-done','step-jump'].includes(action)?'step':action;
+    const statePatch=action==='pause'?{paused:!['paused','awaiting'].includes(session.state)}:{};
+    const result=await bridge('/session/'+encodeURIComponent(session.id)+'/'+verb,'POST',{
+      ...body,...statePatch,...(['skip-field','mark-done'].includes(action)?{action}:{})
+    });
+    applyBridgeMessage(session,result);
+    if (action==='pause' && !result.state) sessionState(session,statePatch.paused?'paused':'running');
+    if (action==='stop') { sessionState(session,'stopped'); setJob(job,'queued','Stopped · progress saved'); }
+    if (action==='abort') {
+      sessionState(session,'aborted');
+      const reason=body.reason||'Aborted by operator';
+      if (job) job.screenshots=[...(job.screenshots??[]),...session.screenshots.slice(-1)];
+      setJob(job,'manual',reason);
+    }
+    if (action==='mark-done') { sessionState(session,'done'); setJob(job,'done','Marked done'); }
+  }
+  if (['stopped','aborted','done'].includes(session.state)) session.endedAt=now();
+  logEntry(session,({stop:'Stop requested',abort:'Run aborted',detach:'Run detached',takeover:'Chrome handoff requested'})[action]??'Control: '+action);
+  save();
+  paintDrive();
+}
+function startDrive(job) {
+  const attached=active(store.session)&&store.session.jobId===job?.id || taskCache.some(task=>task.id===job?.taskId&&['running','awaiting_approval'].includes(task.status));
+  if (!job || job.status!=='queued'&&!attached) throw Error('Queue the job before starting Drive.');
+  if (!attached && jobClaim(job)) throw Error('The job is claimed by another session.');
+  if (active(store.session) && store.session.jobId!==job.id) throw Error('Finish the active run before driving another job.');
+  allowDrive=job.id;
+  navigate(drivePath(job.id));
+}
+async function changeEscalation(id,action) {
+  if (workstationOnline&&getJob(id)?.driveOnly) {
+    const {task}=await api(jobAPI(id,'/drive/'+action),'POST',{},60000);
+    applyTask(task);
+    await syncWorkstation(false,false);
+    repaint();
+    notify(action==='park'?'Job parked for manual review.':'Optional field skipped.');
+    return;
+  }
+  if (store.session?.jobId!==id || store.session.transport!=='websocket') throw Error('This job has no attached Drive session.');
+  if (action==='skip') await runControl('skip-field');
+  else {
+    const result=await bridge('/session/'+encodeURIComponent(store.session.id)+'/stop','POST',{action:'park'});
+    applyBridgeMessage(store.session,result);
+    setJob(getJob(id),'manual','Parked for manual review.');
+    repaint();
+  }
+}
+const urlKey=value=>{
+  const checked=safeURL(value);
+  if (!checked) return '';
+  const url=new URL(checked);
+  url.hash='';
+  [...url.searchParams.keys()].filter(key=>/^(?:utm_|trk|tracking|ref$)/i.test(key)).forEach(key=>url.searchParams.delete(key));
+  url.searchParams.sort();
+  return url.origin+(url.pathname.replace(/\/+$/,'')||'/')+url.search;
+};
+const csvFields=[['url','URL'],['title','Title'],['company','Company'],['location','Location'],['source','Source'],['notes','Notes']];
+function parseCSV(input,delimiter) {
+  const text=String(input??'').replace(/^\uFEFF/,'');
+  if (!text.trim()) return [];
+  if (!delimiter || delimiter==='auto') {
+    const line=text.split(/\r?\n/,1)[0];
+    delimiter=[',',';','\t','|'].sort((a,b)=>line.split(b).length-line.split(a).length)[0];
+  }
+  if (delimiter==='tab') delimiter='\t';
+  const rows=[];
+  let row=[],cell='',quoted=false;
+  for (let i=0;i<text.length;i++) {
+    const char=text[i];
+    if (char==='"' && quoted && text[i+1]==='"') { cell+='"'; i++; }
+    else if (char==='"' && (quoted||!cell)) quoted=!quoted;
+    else if (!quoted && (char==='\n'||char==='\r'||char===delimiter)) {
+      row.push(cell); cell='';
+      if (char!==delimiter) {
+        if (row.some(value=>value.trim())) rows.push(row);
+        row=[];
+        if (char==='\r'&&text[i+1]==='\n') i++;
+      }
+    } else cell+=char;
+  }
+  if (quoted) throw Error('A quoted CSV field is missing its closing quote.');
+  row.push(cell);
+  if (row.some(value=>value.trim())) rows.push(row);
+  return rows;
+}
+const aliases={url:['applicationurl','joburl','link','postingurl'],title:['jobtitle','position','role'],
+  company:['employer','organization','board'],location:['place','city'],source:['provider','jobboard'],notes:['note','description']};
+function autoColumn(header,key) {
+  const col=header.findIndex(value=>[key,...(aliases[key]??[])].includes(value.toLowerCase().replace(/[^a-z0-9]/g,'')));
+  return col<0?'':String(col);
+}
+function csvPreview(data) {
+  const out={header:[],rows:[],importable:[],duplicates:0,invalid:0};
+  try {
+    const [header=[],...rows]=parseCSV(data.preview??'',data.delimiter);
+    Object.assign(out,{header,rows});
+    const known=new Set(store.jobs.map(job=>urlKey(job.url)));
+    const seen=new Set();
+    for (const row of rows) {
+      const values=Object.fromEntries(csvFields.map(([key])=>{
+        const index=data.mapping?.[key]??autoColumn(header,key);
+        return [key,index===''?'':(row[Number(index)]??'').trim()];
+      }));
+      const key=urlKey(values.url);
+      if (!key) { out.invalid++; continue; }
+      if (seen.has(key)) { out.duplicates++; continue; }
+      seen.add(key);
+      if (known.has(key)) { out.duplicates++; if (data.policy!=='update') continue; }
+      out.importable.push(values);
+    }
+  } catch (error) { out.error=error.message; }
+  return out;
+}
+const csvString=rows=>rows.map(row=>row.map(value=>'"'+String(value??'').replaceAll('"','""')+'"').join(',')).join('\r\n');
+function download(text,name,type='text/csv;charset=utf-8') {
+  const url=URL.createObjectURL(new Blob([text],{type}));
+  const link=document.createElement('a');
+  link.href=url; link.download=name; link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function importJobs(rows, update=false) {
+  let added=0;
+  const byURL=new Map(store.jobs.map(job=>[urlKey(job.url),job]));
+  const fresh=[];
+  for (const row of rows) {
+    const key=urlKey(row.url);
+    if (!key) continue;
+    const old=byURL.get(key);
+    if (old) {
+      if (!update) continue;
+      const fields=Object.fromEntries(csvFields.map(([name])=>name).filter(field=>field!=='url'&&row[field]).map(field=>[field,row[field]]));
+      if (workstationOnline) {
+        if (fields.source) { fields.sourceLabel=fields.source;delete fields.source; }
+        await api(jobAPI(old.id),'PATCH',fields);
+      }
+      else Object.assign(old,fields);
+      added++;
+    } else {
+      fresh.push(row);
+      byURL.set(key,row);
+    }
+  }
+  if (workstationOnline && fresh.length) {
+    const keys=csvFields.map(([key])=>key);
+    const result=await api('/api/funnel/import','POST',{csv:csvString([keys,...fresh.map(row=>keys.map(key=>row[key]))])},30000);
+    added+=result.imported??fresh.length;
+  } else if (fresh.length) {
+    store.jobs.unshift(...fresh.map(row=>normalizeJob({...row,id:uid(),status:'intake',createdAt:now()})));
+    added+=fresh.length;
+  }
+  if (workstationOnline) await syncWorkstation(false,false);
+  save();
+  return added;
+}
+async function addJob(values, validate=false) {
+  const url=safeURL(values.url);
+  if (!url) throw Error('Enter a valid http or https posting URL.');
+  if (store.jobs.some(job=>urlKey(job.url)===urlKey(url))) throw Error('A job already uses this URL.');
+  let job;
+  if (workstationOnline) {
+    const {source,...fields}=values;
+    const result=await api('/api/funnel/jobs'+(validate?'':'?review=0'),'POST',{...fields,url,
+      ...(['url','bookmark','csv','collector','email','linkedin'].includes(source)?{source}:{})});
+    job=normalizeJob(result.job??result);
+    if (values.resumeId) await api(jobAPI(job.id),'PATCH',{resumeId:values.resumeId});
+    await syncWorkstation(false,false);
+    if (source && source!==job.source) {
+      const stored=getJob(job.id);
+      if (stored) { stored.source=source;stored.sourceOverride=source;save(); }
+    }
+  } else {
+    job=normalizeJob({...values,url,id:uid(),createdAt:now(),status:'intake'});
+    store.jobs.unshift(job);
+    save();
+    if (validate) await validateJobs([job.id]);
+  }
+  return job;
+}
+async function validateJobs(ids, discovery=false) {
+  if (!ids.length) return;
+  if (workstationOnline) {
+    await api('/api/funnel/review','POST',{ids},30000);
+    await syncWorkstation(false,false);
+  } else if (discovery) {
+    for (const id of ids) {
+      const job=getJob(id);
+      if (!job) continue;
+      setJob(job,job.status,'Discovery requires the Chrome workstation.');
+    }
+    notify('Connect to the workstation to retry discovery.');
+    repaint();
+    return;
+  } else {
+    await Promise.all(ids.map(async id=>{
+      const job=getJob(id);
+      if (!job) return;
+      let status='unverified', detail='The posting did not allow this browser to verify it.';
+      try {
+        const response=await fetch(safeURL(job.url),{method:'HEAD',signal:AbortSignal.timeout(6500),credentials:'omit'});
+        detail='HTTP '+response.status;
+        status=response.ok?'valid':[404,410].includes(response.status)?'dead':'unverified';
+      } catch { /* An inaccessible response has no HTTP status to report. */ }
+      job.linkState=status;
+      job.link={status,detail,checkedAt:now()};
+      (job.validation??=[]).push({label:detail,at:job.link.checkedAt});
+      if (status==='dead') setJob(job,'dead-link',detail);
+      else if (detail==='HTTP 429') setJob(job,'rate-limited',detail);
+    }));
+    save();
+  }
+  notify((discovery?'Discovery requested for ':'Re-validation requested for ')+ids.length+' '+(ids.length===1?'job.':'jobs.'));
+  repaint();
+}
+async function queueJobs(ids,bulk=false) {
+  if (!ids.length) throw Error('Select at least one job.');
+  if (workstationMode()&&workstationOnline) {
+    if (ids.length>maxRun) throw Error('The workstation can queue up to '+maxRun+' jobs per request.');
+    store.ui.queueReport=await api('/api/funnel/queue','POST',{ids,bulk});
+    await syncWorkstation(false,false);
+  } else {
+    const queued=[], skipped=[];
+    for (const id of ids) {
+      const job=getJob(id);
+      const reason=!job?'Job record unavailable':jobClaim(job)?'Job is claimed':job.status==='human'?'Currently escalated':
+        hostInfo(job).held?'Host breaker tripped':bulk&&tierNumber(hostInfo(job).tier)===0?'Host is at T0 Observe':
+        job.status!=='ready'?'Job is '+statusName(job.status):'';
+      if (reason) { skipped.push({id,reason}); continue; }
+      setJob(job,'queued');job.stageOverride='queued';queued.push(id);
+    }
+    store.ui.queueReport={queued,skipped,warnings:[]};
+  }
+  const {queued,skipped}=store.ui.queueReport;
+  save();notify(queued.length+' queued'+(skipped.length?' · '+skipped.length+' skipped':'')+'.');
+  repaint();
+}
+async function findJobs(data) {
+  const terms = value => String(value??'').toLowerCase().split(/[,\n]/).map(term=>term.trim()).filter(Boolean);
+  const match=(term,value)=>!term.length||term.some(text=>String(value??'').toLowerCase().includes(text));
+  if (workstationOnline && data.sources?.trim()) {
+    const result=await api('/api/job-search','POST',{boards:terms(data.sources),titles:terms(data.titles),locations:terms(data.locations),remoteOnly:!!data.remote},20000);
+    return (Array.isArray(result)?result:result.jobs??result.results??[]).map(normalizeJob);
+  }
+  return store.jobs.filter(job=>match(terms(data.titles),job.title)&&match(terms(data.locations),job.location)&&
+    match(terms(data.sources),job.source+' '+job.company)&&(!data.remote||job.remote));
+}
+async function loadSearchDefaults() {
+  const data=draft('find');
+  if (!native || data.defaultsLoaded) return;
+  const preferences=await api('/api/job-search/preferences');
+  data.titles??=preferences.titles?.join(', ')??'';
+  data.locations??=preferences.locations?.join(', ')??'';
+  data.sources??=preferences.boards?.join(', ')??'';
+  data.remote??=!!preferences.remoteOnly;
+  data.defaultsLoaded=true;
+  save();
+}
+async function connectKedster(data) {
+  const endpoint=data.endpoint?.trim();
+  if (native) {
+    if (!workstationOnline) throw Error('Reconnect to the workstation before previewing captures.');
+    const result=await api(endpoint+'?preview=1','POST',{},20000);
+    data.previewId=result.previewId;
+    return result.jobs.filter(job=>job.state==='captured'&&safeURL(job.url)).map(normalizeJob);
+  }
+  if (!safeURL(endpoint)) throw Error('Enter an HTTP or HTTPS Kedster endpoint.');
+  const response=await request(endpoint);
+  const rows=Array.isArray(response)?response:response.jobs??response.data?.jobs;
+  if (!Array.isArray(rows)) throw Error('The endpoint did not return a jobs list.');
+  return rows.map(normalizeJob);
+}
+let csvBytes=null;
+async function readCSVFile(file) {
+  csvBytes=await file.arrayBuffer();
+  const data=draft('csv');
+  data.fileName=file.name;
+  decodeCSV(data);
+  repaint();
+}
+function decodeCSV(data) {
+  if (!csvBytes) return;
+  data.text=new TextDecoder(data.encoding??'utf-8').decode(csvBytes);
+  data.preview=data.text;
+  data.mapping={};
+  save();
+}
+function pickFile(accept,handler) {
+  const input=document.createElement('input');
+  input.type='file'; input.accept=accept; input.hidden=true; input.tabIndex=-1;
+  input.addEventListener('change',()=>{ const [file]=input.files; if (file) safeAction(()=>handler(file)); input.remove(); },{once:true});
+  input.addEventListener('cancel',()=>input.remove(),{once:true});
+  document.body.append(input);
+  input.click();
+}
+const resumeEndpoint='/api/funnel/resumes';
+async function readResume(file,id,jobId) {
+  if (file.size>(workstationOnline?12*1024*1024:2*1024*1024)) throw Error('This résumé is too large for the current library.');
+  const uri=await new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(String(reader.result)); reader.onerror=reject;
+    reader.readAsDataURL(file);
+  });
+  let item=store.resumes.find(resume=>resume.id===id);
+  const name=item?.name??file.name.replace(/\.[^.]+$/,'');
+  if (workstationOnline) {
+    const result=await api(resumeEndpoint+(id?'/'+encodeURIComponent(id):''),id?'PATCH':'POST',{
+      label:name,file:{name:file.name,contentBase64:uri.split(',')[1]}
+    });
+    item={...result,id:result.id??result.resume?.id,name};
+    await syncWorkstation(true,false);
+  } else {
+    if (!item) {
+      item={id:uid(),name,isDefault:store.resumes.length===0};
+      store.resumes.push(item);
+    }
+    Object.assign(item,{fileRef:uri,filename:file.name});
+  }
+  if (jobId && item.id) {
+    await attachResume(jobId,item.id);
+    closeModal();
+  }
+  save();
+  repaint();
+}
+async function attachResume(jobId,id) {
+  const job=getJob(jobId);
+  if (!job) return;
+  if (workstationOnline) await api(jobAPI(jobId),'PATCH',{resumeId:id});
+  job.resumeId=id;
+  save();
+}
+function confirmAction(kind,payload,count,message,label) {
+  store.ui.confirm={kind,payload,count,message,label};
+  save();
+  navigate('#/confirm/'+kind);
+}
+async function executeConfirm() {
+  const confirm=store.ui.confirm;
+  if (!confirm || confirm.kind!==current?.id) return;
+  if (confirm.kind==='delete') {
+    if (confirm.payload.resume) {
+      const id=confirm.payload.resume;
+      if (workstationOnline) { await api(resumeEndpoint+'/'+encodeURIComponent(id),'DELETE'); await syncWorkstation(true,false); }
+      else store.resumes=store.resumes.filter(item=>item.id!==id);
+      store.jobs.forEach(job=>{ if (job.resumeId===id) job.resumeId=''; });
+    } else {
+      const ids=confirm.payload.ids;
+      if (workstationOnline) { await api('/api/funnel/delete','POST',{ids}); await syncWorkstation(false,false); }
+      else store.jobs=store.jobs.filter(job=>!ids.includes(job.id));
+      store.ui.selected=store.ui.selected.filter(id=>!ids.includes(id));
+      if (ids.includes(routeInfo(screen)?.id)) {
+        store.ui.confirm=null;
+        save();
+        navigate('#/funnel',true);
+        return;
+      }
+    }
+  }
+  if (confirm.kind==='abort') await runControl('abort',{reason:'Aborted by operator'});
+  if (confirm.kind==='reset') {
+    disconnectStream();
+    store=defaultState();
+    workstationSnapshot='';
+    liveFrame=null;
+    if (native) { await syncWorkstation(true,false); connectEvents(); }
+  }
+  store.ui.confirm=null;
+  save();
+  closeModal();
+  repaint();
+}
+async function answerEdit(form,operation) {
+  const job=getJob(form.dataset.id);
+  const field=job?.answers.find(value=>value.fieldId===form.dataset.field);
+  if (!field) throw Error('This field is no longer available.');
+  const update=operation==='unmap'?{mapped:false}:{
+    value:operation==='clear'?'':new FormData(form).get('value'),source:operation==='clear'?'':'Job'
+  };
+  if (workstationOnline && operation!=='unmap') await api(jobAPI(job.id,'/answers'),'POST',{answers:[{key:field.fieldId,value:update.value}]});
+  (job.localFields??={})[field.fieldId]=update;
+  Object.assign(field,update);
+  delete store.ui.drafts['field:'+job.id+':'+field.fieldId];
+  save();
+  closeModal();
+  repaint();
+}
+function formKey(form) {
+  return form.dataset.form==='notes'?'notes:'+form.dataset.id:
+    form.dataset.form==='field'?'field:'+form.dataset.id+':'+form.dataset.field:
+    form.dataset.form==='csv-text'?'csv':form.dataset.form;
+}
+function closeChoices(except=null) {
+  $$('.select-wrap').forEach(wrap=>{
+    if (wrap===except) return;
+    const toggle=wrap.firstElementChild;
+    toggle.setAttribute('aria-expanded','false');
+    wrap.lastElementChild.hidden=true;
+  });
+}
+function choiceOpen(wrap,focus=false) {
+  closeChoices(wrap);
+  wrap.firstElementChild.setAttribute('aria-expanded','true');
+  wrap.lastElementChild.hidden=false;
+  if (focus) ($('[aria-selected=true]',wrap)??$('button[role=option]',wrap))?.focus();
+}
+async function chooseOption(option) {
+  const wrap=option.closest('.select-wrap');
+  const value=option.dataset.value, key=wrap.dataset.choice;
+  if (wrap.dataset.target==='filter') (key==='sort'?store.ui:filterState())[key]=value;
+  if (key.startsWith('setting-')) store.settings[key.slice(8)]=value;
+  if (key==='pick-resume') {
+    await attachResume(current.id,value);
+    notify('Résumé preference saved.');
+    closeModal();
+  }
+  if (key==='add-resume') draft('add').resumeId=value;
+  if (key==='auto-source') draft('auto-import').source=value;
+  if (key.startsWith('map-')) (draft('csv').mapping??={})[key.slice(4)]=value;
+  if (key.startsWith('csv-')) {
+    const data=draft('csv');
+    data[key.slice(4)]=value;
+    if (key==='csv-encoding') decodeCSV(data);
+  }
+  save();
+  repaint();
+  $$('[data-choice]').find(item=>item.dataset.choice===key && item.offsetParent)?.firstElementChild.focus({preventScroll:true});
+}
+function markCard(id) {
+  store.ui.current=id;
+  $$('[data-job-card]',app).forEach(item=>{ item.dataset.current=String(item.dataset.jobCard===id); });
+  save();
+}
+function moveCard(delta) {
+  const cards=$$('[data-job-card]',app).filter(card=>!card.closest('.inspector'));
+  const previous=cards.findIndex(card=>card.dataset.jobCard===store.ui.current);
+  const index=previous<0?(delta>0?0:cards.length-1):Math.max(0,Math.min(cards.length-1,previous+delta));
+  const card=cards[index];
+  if (!card) return;
+  markCard(card.dataset.jobCard);
+  card.focus({preventScroll:true});
+  card.scrollIntoView({block:'nearest',inline:'nearest'});
+}
+async function moveJob(id,target) {
+  const job=getJob(id);
+  if (!job||job.status===target) return;
+  if (job.status==='running') throw Error('Stop the run before moving this job.');
+  if (target==='running') throw Error('Drive a queued job to start a run.');
+  if (target==='queued') { await queueJobs([id]); return; }
+  if (job.driveOnly || ['held','human','submitted','duplicate','blocked'].includes(target)) throw Error('This state follows the workstation’s recorded outcome.');
+  setJob(job,target,'Moved to '+statusName(target));
+  job.stageOverride=target;
+  repaint();
+}
+function toggleItem(key,id) {
+  const values=store.ui[key];
+  store.ui[key]=values.includes(id)?values.filter(value=>value!==id):[...values,id];
+  save();
+}
+async function safeAction(work) {
+  try { await work(); } catch(error) { notify(error.message??String(error)); }
+}
+const actions={
+  choice:element=>{
+    const wrap=element.closest('.select-wrap');
+    if (element.getAttribute('aria-expanded')==='true') closeChoices();
+    else choiceOpen(wrap);
+  },
+  option:chooseOption,
+  focus:element=>navigate(focusPath(element.dataset.id)),
+  'exit-focus':()=>navigate('#/funnel'),
+  exceptions:()=>{store.ui.exceptions=!store.ui.exceptions;save();repaint();},
+  'clear-filters':()=>{Object.assign(filterState(),{query:'',location:'',company:'',status:'',error:''});save();repaint();},
+  'select-job':element=>{markCard(element.dataset.id);toggleItem('selected',element.dataset.id);repaint();},
+  'select-all':()=>{
+    const shown=shownJobs().map(job=>job.id);
+    store.ui.selected=shown.every(id=>store.ui.selected.includes(id))?
+      store.ui.selected.filter(id=>!shown.includes(id)):unique([...store.ui.selected,...shown]);
+    save();repaint();
+  },
+  title:element=>{toggleItem('titles',element.dataset.id);repaint();},
+  fields:element=>{toggleItem('expanded',element.dataset.id);repaint();},
+  keys:()=>navigate('#/settings/keys'),
+  drive:element=>startDrive(getJob(element.dataset.id)),
+  'drive-back':element=>navigate(jobPath(element.dataset.id)),
+  'inspector-open':element=>{store.ui.inspector=element.dataset.id;save();repaint();},
+  'inspector-clear':()=>{store.ui.inspector='';save();repaint();},
+  'queue-one':element=>queueJobs([element.dataset.id]),
+  'bulk-queue':()=>queueJobs(store.ui.selected,true),
+  'queue-report-close':()=>{store.ui.queueReport=null;save();repaint();},
+  'leave-glance':()=>{if(routeState().funnelGlanceSource) history.back();else navigate('#/funnel',true);},
+  'tray-toggle':()=>{store.ui.tray=!store.ui.tray;save();paintDrive();},
+  'escalation-fix':element=>startDrive(getJob(element.dataset.id)),
+  'escalation-skip':element=>changeEscalation(element.dataset.id,'skip'),
+  'escalation-park':element=>changeEscalation(element.dataset.id,'park'),
+  'resume-host':async element=>{
+    operationsData=await api('/api/funnel/resume-host','POST',{host:element.dataset.host});
+    await syncWorkstation(false,false);repaint();notify('Host resumed.');
+  },
+  validate:element=>validateJobs([element.dataset.id]),
+  discover:element=>validateJobs([element.dataset.id],true),
+  'bulk-validate':()=>validateJobs(store.ui.selected),
+  'bulk-retry':()=>validateJobs(store.ui.selected,true),
+  export:()=>download(csvString([['url','title','company','location','source','notes','status'],
+    ...store.ui.selected.map(getJob).filter(Boolean).map(job=>[job.url,job.title,job.company,job.location,job.source,job.notes,statusName(job.status)])]),'funnel-jobs.csv'),
+  delete:element=>confirmAction('delete',{ids:[element.dataset.id]},1,'Delete this job and its saved answers?','Delete job'),
+  'delete-picked':()=>confirmAction('delete',{ids:[...store.ui.selected]},store.ui.selected.length,'Delete the selected jobs and their saved answers?','Delete jobs'),
+  'resume-delete':element=>confirmAction('delete',{resume:element.dataset.id},1,'Delete this résumé from the library?','Delete résumé'),
+  reset:()=>confirmAction('reset',{},store.jobs.length,'Reset this browser’s FUNNEL data to its initial state?','Reset data'),
+  'confirm-now':executeConfirm,
+  'modal-close':closeModal,
+  'close-app':()=>{flush();if(native) location.assign('/workstation');else window.close();},
+  fill:async element=>{
+    const job=getJob(element.dataset.id);
+    if (!job) return;
+    if (['queued','running'].includes(job.status)) { startDrive(job); return; }
+    if (job.status==='ready') { navigate(focusPath('ready')); notify('Queue this job before opening Drive.'); return; }
+    if (job.answers.length) { notify('Answers ready — fill in Chrome'); navigate(jobPath(job.id)); return; }
+    await validateJobs([job.id],true);
+  },
+  'job-capture':async element=>{
+    const job=getJob(element.dataset.id);
+    if (store.session?.jobId===job.id) { await capture(); return; }
+    if (workstationOnline && job.taskId) {
+      const image=await api(tasksAPI(job.taskId,'/screenshots'),'POST');
+      const source=tasksAPI(job.taskId,'/screenshots/'+encodeURIComponent(image.id));
+      const link=document.createElement('a');
+      link.href=source;link.download='application-screenshot.jpg';link.click();
+      notify('Screenshot saved.');
+      return;
+    }
+    throw Error('Open a Drive session to capture a screenshot.');
+  },
+  submit:async element=>{
+    const job=getJob(element.dataset.id);
+    if (!job || job.status==='submitted') return;
+    if (workstationOnline && job.taskId) {
+      await api(tasksAPI(job.taskId,'/focus'),'POST');
+      notify('Review and submit the application in Chrome.');
+      return;
+    }
+    if (store.session?.jobId===job.id && store.session.id) {
+      if (routeInfo(screen).name!=='drive') startDrive(job);
+      await runControl('takeover');
+      notify('Review and submit the application in Chrome.');
+      return;
+    }
+    throw Error('Prepare the application before submitting.');
+  },
+  'review-tab':element=>api(jobAPI(element.dataset.id,'/focus'),'POST'),
+  'continue-review':async element=>{await api(jobAPI(element.dataset.id,'/continue-review'),'POST');await syncWorkstation();},
+  recheck:async element=>{await api(jobAPI(element.dataset.id,'/recheck'),'POST');await syncWorkstation();},
+  context:async element=>{
+    const url=jobAPI(element.dataset.id,'/context');
+    const value=await api(url);
+    download(JSON.stringify(value,null,2),'application-context.json','application/json');
+  },
+  theater:()=>{store.ui.theater=!store.ui.theater;save();repaint();},
+  takeover:()=>{if (!store.session?.id) throw Error('No session to take over.');navigate('#/takeover/'+encodeURIComponent(store.session.id));},
+  'takeover-confirm':async()=>{await runControl('takeover');closeModal();},
+  'manual-fill':()=>runControl('takeover'),
+  detach:async()=>{await runControl('detach');navigate(jobPath(store.session.jobId));},
+  pause:()=>runControl('pause'),
+  step:()=>runControl('step'),
+  stop:async()=>{await runControl('stop');navigate(jobPath(store.session.jobId));},
+  abort:()=>{if (!store.session?.id) throw Error('No session to abort.');
+    confirmAction('abort',{},1,'Abort this run and send the job to Manual review?','Abort run');},
+  capture:()=>capture(),
+  'mark-done':()=>runControl('mark-done'),
+  'skip-field':()=>runControl('skip-field'),
+  'step-jump':element=>runControl('step-jump',{index:Number(element.dataset.index),action:element.dataset.kind}),
+  'show-shot':element=>{const index=Number(element.dataset.index);store.session.expandedShot=store.session.expandedShot===index?null:index;save();paintDrive();},
+  'copy-command':async()=>{
+    const text=workstationMode()?'npm start':'Connect a session bridge at '+settingsEndpoint();
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const buffer=document.createElement('textarea');buffer.value=text;document.body.append(buffer);buffer.select();document.execCommand('copy');buffer.remove();
+    }
+    notify('Copied.');
+  },
+  'arm-again':()=>activateRouteDrive(routeInfo(screen)?.id,true),
+  'bridge-test':async()=>{
+    try { await testBridge(); notify(connectionMessage); }
+    catch(error) { statusLine(error.message,false); throw error; }
+  },
+  remote:()=>{draft('find').remote=!draft('find').remote;save();repaint();},
+  'find-page':element=>{draft('find').page=(draft('find').page??0)+Number(element.dataset.delta);save();repaint();},
+  'find-add':async element=>{
+    const data=draft('find'),job=data.results[Number(element.dataset.index)];
+    data.added=(data.added??0)+await importJobs([job]);save();repaint();
+  },
+  'find-add-all':async()=>{
+    const data=draft('find'),index=(data.page??0)*20;
+    data.added=(data.added??0)+await importJobs(data.results.slice(index,index+20));save();repaint();
+  },
+  'search-access':async()=>{
+    searchAccess=await api('/api/search-session/'+(searchAccess?.active?'end':'start'),'POST');
+    setImportSettings(await api(importSettingsPath));
+    repaint();
+  },
+  'auto-enabled':()=>{const data=draft('auto-import');data.enabled=!(data.enabled??importSettings?.auto?.enabled??false);save();repaint();},
+  'auto-remote':()=>{const data=draft('auto-import');data.remoteOnly=!(data.remoteOnly??importSettings?.auto?.greenhouse?.remoteOnly??false);save();repaint();},
+  'csv-file':()=>pickFile('.csv,.tsv,.txt',readCSVFile),
+  'import-csv':async()=>{
+    const data=draft('csv'),preview=csvPreview(data);
+    const count=await importJobs(preview.importable,data.policy==='update');
+    delete store.ui.drafts.csv;csvBytes=null;save();navigate('#/funnel');notify('Imported '+count+' jobs.');
+  },
+  'import-kedster':async()=>{
+    const data=draft('kedster');
+    if (native && (!workstationOnline || !data.previewId)) throw Error('Preview captures from the workstation before importing.');
+    const result=native?await api('/api/funnel/import-kedster','POST',{previewId:data.previewId},30000):null;
+    const count=result?.imported??await importJobs(data.rows??[]);
+    if (result) await syncWorkstation(false,false);
+    delete store.ui.drafts.kedster;save();navigate('#/funnel');notify('Imported '+count+' jobs from Kedster.');
+  },
+  'resume-file':element=>pickFile('.pdf,.doc,.docx,.txt,.rtf,.md,.markdown',file=>readResume(file,element.dataset.id,element.dataset.job)),
+  'resume-default':async element=>{
+    const id=element.dataset.id;
+    if (workstationOnline) { await api(resumeEndpoint+'/'+encodeURIComponent(id),'PATCH',{makeDefault:true}); await syncWorkstation(true,false); }
+    else store.resumes.forEach(item=>{item.isDefault=item.id===id;});
+    save();repaint();
+  },
+  'resume-download':element=>{
+    const item=store.resumes.find(resume=>resume.id===element.dataset.id);
+    if (!item) return;
+    const link=document.createElement('a');
+    link.href=workstationOnline?resumeEndpoint+'/'+encodeURIComponent(item.id)+'/file':item.fileRef;
+    link.download=item.filename??item.name;
+    link.click();
+  },
+  'resume-rename':element=>{
+    const item=store.resumes.find(resume=>resume.id===element.dataset.id);
+    if (!item) return;
+    const replacement=document.createElement('form');
+    replacement.className='stack';replacement.dataset.form='rename';replacement.dataset.id=item.id;
+    replacement.innerHTML=entry('Résumé name','name',item.name,{required:true})+'<div class="row"><button class="primary" type="submit">Save name</button>'+button('Cancel','cancel-rename')+'</div>';
+    element.closest('.panel').append(replacement);
+    $('input',replacement).focus();
+    element.disabled=true;
+  },
+  'cancel-rename':element=>{
+    $('button[data-action=resume-rename]',element.closest('.panel')).disabled=false;
+    element.closest('form').remove();
+  },
+  'bank-required':()=>{draft('bank').required=!draft('bank').required;save();repaint();},
+  'bank-edit':element=>{
+    const item=store.answers.find(answer=>answer.key===element.dataset.id);
+    store.ui.drafts.bank={...item,overrides:Object.entries(item.overrides??{}).map(([site,value])=>site+'='+value).join('\n')};save();repaint();
+  },
+  'bank-delete':()=>{store.answers=store.answers.filter(answer=>answer.key!==draft('bank').key);delete store.ui.drafts.bank;save();repaint();},
+  'field-clear':element=>answerEdit(element.closest('form'),'clear'),
+  'field-unmap':element=>answerEdit(element.closest('form'),'unmap')
+};
+const forms={
+  add:async(form,values,submitter)=>{
+    const job=await addJob({...values,resumeId:draft('add').resumeId??''},submitter?.value==='validate');
+    delete store.ui.drafts.add;save();navigate('#/funnel');notify('Saved '+job.title+'.');
+  },
+  notes:async(form,values)=>{
+    const job=getJob(form.dataset.id);
+    if (!job) return;
+    if (workstationOnline) await api(jobAPI(job.id),'PATCH',values);
+    job.notes=values.notes;delete store.ui.drafts[formKey(form)];save();notify('Notes saved.');
+  },
+  find:async(form,values)=>{
+    const data=draft('find');Object.assign(data,values,{searched:true,page:0,message:''});
+    try { data.results=await findJobs(data); }
+    catch (error) { data.message=error.message;data.results=[]; }
+    save();repaint();
+  },
+  collect:async(form,values)=>{
+    const url=safeURL(values.url);
+    if (!url) throw Error('Enter an HTTP or HTTPS job board URL.');
+    const maxJobs=Number(values.maxJobs);
+    if (!Number.isInteger(maxJobs)||maxJobs<1||maxJobs>100) throw Error('Choose a maximum between 1 and 100 jobs.');
+    const result=await api('/api/funnel/collect','POST',{url,maxJobs},120000);
+    await syncWorkstation(false,false);
+    delete store.ui.drafts.collect;
+    save();repaint();notify('Imported '+result.imported+' jobs.');
+  },
+  'auto-import':async(form,values,submitter)=>{
+    if (submitter?.value==='run') {
+      if (searchAccess?.required&&!searchAccess.active) throw Error('Start a search session before running the import.');
+      const result=await api('/api/funnel/auto-import','POST',{},120000);
+      setImportSettings(await api(importSettingsPath));
+      await syncWorkstation(false,false);
+      repaint();notify('Imported '+result.imported+' jobs · '+result.skipped+' skipped.');
+      return;
+    }
+    const saved=importSettings?.auto;
+    const data=draft('auto-import');
+    const words=value=>String(value??'').split(/[,\n]/).map(word=>word.trim()).filter(Boolean);
+    const source=data.source??saved?.source??'kedster';
+    const auto={source,enabled:data.enabled??saved?.enabled??false,intervalMinutes:Number(values.intervalMinutes)};
+    if (source==='greenhouse') auto.greenhouse={boards:words(values.boards),titles:words(values.titles),locations:words(values.locations),
+      remoteOnly:data.remoteOnly??saved?.greenhouse?.remoteOnly??false};
+    if (source==='board') auto.board={url:values.boardUrl,maxJobs:Number(values.maxJobs)||50};
+    setImportSettings(await api(importSettingsPath,'PATCH',{auto}));
+    delete store.ui.drafts['auto-import'];
+    save();repaint();
+    notify('Import schedule saved.');
+  },
+  'data-settings':async(form,values)=>{
+    const endpoint=values.endpoint.trim();
+    const kedster=endpoint===(importSettings?.kedster?.endpoint??'')?{}:{endpoint};
+    if (values.token.trim()) kedster.token=values.token.trim();
+    setImportSettings(await api(importSettingsPath,'PATCH',{kedster}));
+    repaint();notify('Kedster connection saved.');
+  },
+  'csv-text':(form,values)=>{
+    const data=draft('csv');data.text=values.text;data.preview=values.text;data.mapping={};save();repaint();
+  },
+  kedster:async(form,values)=>{
+    const data=draft('kedster');data.endpoint=native?'/api/funnel/import-kedster':values.endpoint;
+    delete data.previewId;
+    try { data.rows=await connectKedster(data);data.message='Connected · '+data.rows.length+' jobs fetched';store.settings.kedster=data.endpoint; }
+    catch(error) { data.message=error.message;delete data.rows; }
+    save();repaint();
+  },
+  general:(form,values)=>{
+    store.settings.location=values.location;
+    store.settings.autosave=Math.max(50,Math.min(10000,Number(values.autosave)||200));
+    save();notify('Settings saved.');repaint();
+  },
+  bridge:async(form,values)=>{
+    if (!safeURL(values.bridge)) throw Error('Enter a valid bridge URL.');
+    if (values.port && !(Number(values.port)>0&&Number(values.port)<=65535)) throw Error('Enter a port between 1 and 65535.');
+    Object.assign(store.settings,values);disconnectStream();save();await actions['bridge-test']();
+  },
+  bank:(form,values)=>{
+    const overrides=Object.fromEntries(values.overrides.split(/\r?\n/).filter(line=>line.includes('=')).map(line=>{
+      const index=line.indexOf('=');return [line.slice(0,index).trim().toLowerCase(),line.slice(index+1).trim()];
+    }));
+    store.answers=[...store.answers.filter(item=>item.key!==values.key),{key:values.key,label:values.label,value:values.value,required:!!draft('bank').required,overrides}];
+    delete store.ui.drafts.bank;save();repaint();
+  },
+  field:form=>answerEdit(form,'save'),
+  rename:async(form,values)=>{
+    const item=store.resumes.find(resume=>resume.id===form.dataset.id);
+    if (!item || !values.name.trim()) return;
+    if (workstationOnline) { await api(resumeEndpoint+'/'+encodeURIComponent(item.id),'PATCH',{label:values.name}); await syncWorkstation(true,false); }
+    else item.name=values.name.trim();
+    save();repaint();
+  }
+};
+document.addEventListener('click',event=>{
+  const anchor=event.target.closest('a[href^="#/"]');
+  if (anchor && event.button===0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+    event.preventDefault();
+    const card=anchor.closest('[data-job-card]');
+    if (card) markCard(card.dataset.jobCard);
+    closeChoices();
+    navigate(anchor.getAttribute('href'));
+    return;
+  }
+  const element=event.target.closest('[data-action]');
+  if (!event.target.closest('.select-wrap')) closeChoices();
+  if (element && !element.disabled) {
+    const handler=actions[element.dataset.action];
+    if (handler) safeAction(()=>handler(element));
+  }
+});
+document.addEventListener('submit',event=>{
+  const form=event.target;
+  if (!form.dataset.form || !forms[form.dataset.form]) return;
+  event.preventDefault();
+  if (form.dataset.saving) return;
+  form.dataset.saving='true';
+  const submitter=event.submitter;
+  if (submitter) submitter.disabled=true;
+  safeAction(async()=>{
+    try { await forms[form.dataset.form](form,Object.fromEntries(new FormData(form)),submitter); }
+    finally { delete form.dataset.saving; if (submitter) submitter.disabled=false; }
+  });
+});
+document.addEventListener('input',event=>{
+  const input=event.target;
+  if (input.id==='board-search') {filterState().query=input.value;save();repaint();return;}
+  const form=input.closest('form[data-form]');
+  if (form && input.name && !['general','bridge','rename','data-settings'].includes(form.dataset.form)) {draft(formKey(form))[input.name]=input.value;save();}
+});
+document.addEventListener('focusout',event=>{
+  if (event.target.name==='url' && event.target.closest('[data-form=add]')) {
+    const message=$('#add-validation');
+    if (message) message.textContent=event.target.value?(safeURL(event.target.value)?'Posting URL format is valid.':'Enter a valid http or https posting URL.'):'';
+  }
+});
+document.addEventListener('keydown',event=>{
+  const wrap=event.target.closest('.select-wrap');
+  if (wrap && ['ArrowDown','ArrowUp','Home','End','Escape'].includes(event.key)) {
+    event.preventDefault();event.stopPropagation();
+    if (event.key==='Escape') {closeChoices();wrap.firstElementChild.focus();return;}
+    if (wrap.lastElementChild.hidden) {choiceOpen(wrap,true);return;}
+    const options=$$('[role=option]',wrap),index=options.indexOf(document.activeElement);
+    const next=event.key==='Home'?0:event.key==='End'?options.length-1:
+      (index+(event.key==='ArrowDown'?1:-1)+options.length)%options.length;
+    options[next]?.focus();return;
+  }
+  if (modal.open) {
+    if (event.key==='Tab') {
+      const items=$$('button,a[href],input,textarea,[tabindex]',modal).filter(element=>
+        element.tabIndex>=0 && !element.disabled && !element.closest('[hidden]'));
+      const edge=event.shiftKey?items.at(0):items.at(-1);
+      if (document.activeElement===edge || !modal.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey?items.at(-1):items.at(0))?.focus();
+      }
+    }
+    return;
+  }
+  const editing=event.target.matches('input,textarea,[contenteditable=true]');
+  if (editing && event.key!=='Escape') return;
+  const view=routeInfo(screen);
+  if (event.key==='Escape') {
+    if (view?.focus) navigate('#/funnel');
+    else if (view?.name==='drive'&&store.ui.theater) actions.theater();
+    else if (active(store.session)) safeAction(actions.abort);
+    else return;
+    event.preventDefault();return;
+  }
+  if (event.key==='?') {event.preventDefault();navigate('#/settings/keys');return;}
+  if (event.key==='G'&&['funnel','drive','glance'].includes(view?.name)) {
+    event.preventDefault(); if(view.name==='glance') actions['leave-glance']();else navigate('#/glance');return;
+  }
+  if (event.key==='/' && view?.name==='funnel') {event.preventDefault();$('#board-search')?.focus();return;}
+  if (view?.name==='drive' && (event.key===' '||event.key==='S') && !event.target.closest('button,a')) {
+    event.preventDefault();safeAction(()=>runControl(event.key==='S'?'step':'pause'));return;
+  }
+  if (view?.name==='job'&&event.key==='d') {event.preventDefault();safeAction(()=>startDrive(getJob(view.id)));return;}
+  if (view?.name!=='funnel') return;
+  const job=getJob(store.ui.current);
+  if (event.key==='j'||event.key==='k') {event.preventDefault();moveCard(event.key==='j'?1:-1);}
+  if (job&&event.key==='x') {event.preventDefault();toggleItem('selected',job.id);repaint();}
+  if (job&&event.key==='d') {event.preventDefault();safeAction(()=>startDrive(job));}
+  if (job&&event.key==='Enter'&&!event.target.closest('button,a')) {event.preventDefault();navigate(jobPath(job.id));}
+});
+app.addEventListener('dragstart',event=>{
+  const card=event.target.closest('[data-job-card]');
+  if (!card) return;
+  dragged=card.dataset.jobCard;
+  card.dataset.dragging='true';
+  event.dataTransfer.setData('text/plain',dragged);
+  event.dataTransfer.effectAllowed='move';
+});
+app.addEventListener('dragend',()=>{
+  dragged='';
+  $$('[data-drop]').forEach(lane=>delete lane.dataset.drop);
+  $$('[data-dragging]').forEach(card=>delete card.dataset.dragging);
+});
+app.addEventListener('dragover',event=>{
+  const lane=event.target.closest('[data-column]');
+  const uploadTarget=event.target.closest('.drop-upload');
+  if (lane&&dragged) {event.preventDefault();lane.dataset.drop='true';}
+  if (uploadTarget&&event.dataTransfer.types.includes('Files')) {event.preventDefault();uploadTarget.classList.add('over');}
+});
+app.addEventListener('dragleave',event=>{
+  const target=event.target.closest('[data-column],.drop-upload');
+  if (target&&!target.contains(event.relatedTarget)) {delete target.dataset.drop;target.classList.remove('over');}
+});
+document.addEventListener('dragover',event=>{
+  const target=event.target.closest('.drop-upload');
+  if (target&&event.dataTransfer.types.includes('Files')) {event.preventDefault();target.classList.add('over');}
+});
+document.addEventListener('drop',event=>{
+  const lane=event.target.closest('[data-column]');
+  const target=event.target.closest('.drop-upload');
+  if (target&&event.dataTransfer.files.length) {
+    event.preventDefault();target.classList.remove('over');
+    const [file]=event.dataTransfer.files;
+    safeAction(()=>target.dataset.action==='csv-file'?readCSVFile(file):readResume(file,target.dataset.id,target.dataset.job));
+  } else if (lane&&dragged) {
+    event.preventDefault();delete lane.dataset.drop;
+    safeAction(()=>moveJob(dragged,lane.dataset.column));
+  }
+});
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) {store.ui.awayAt=Date.now();flush();return;}
+  const since=store.ui.awayAt;
+  store.ui.awayAt=null;save();
+  if (!since || Date.now()-since<=10*60*1000) return;
+  store.ui.digestSince=since;save();
+  if (native) safeAction(async()=>{await syncWorkstation(false,false);navigate('#/digest');});
+  else navigate('#/digest');
+});
+async function boot() {
+  renderRoute();
+  if (native) {
+    try {
+      await syncWorkstation(true,false);
+      await api(importSettingsPath).then(setImportSettings).catch(()=>{});
+      await loadSearchDefaults().catch(()=>{});
+      const state=await api('/api/state');
+      runner=state.runner;
+      searchAccess=state.searchSession??searchAccess;
+      taskCache=state.tasks;
+      if (store.session?.transport==='workstation') {
+        applyTask(taskCache.find(task=>task.id===store.session.id));
+        if (state.frame?.taskId===store.session.id) receiveFrame(state.frame);
+      }
+      if (workstationMode()) {
+        statusLine('Chrome workstation connected',true);
+        await attachCurrentWorkstationRun();
+      }
+      connectEvents();
+    } catch(error) { statusLine(error.message,false); }
+  }
+  onlineReady=true;
+  repaint();
+  app.dataset.ready='true';
+  if (store.session?.transport==='websocket'&&store.session.id&&active(store.session)&&store.settings.reconnect==='auto') connectSocket(store.session);
+  if (store.ui.awayAt && Date.now()-store.ui.awayAt>10*60*1000 && !document.hidden && operationsData.events.length) {
+    store.ui.digestSince=store.ui.awayAt;store.ui.awayAt=null;save();navigate('#/digest');
+  }
+}
+boot();
+</script>
+</body>
+</html>

@@ -3,8 +3,9 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { urlKey } from './funnel.mjs'
 import { assertHttpUrl } from './tasks.mjs'
+import { RECORD_SCHEMA, versionRecord, versionRecords } from './record-schema.mjs'
 
-export const CONTRACT_SCHEMA = 1
+export const CONTRACT_SCHEMA = RECORD_SCHEMA
 const LEASE_MS = 20 * 60_000
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const record = (fields) => ({ schema: CONTRACT_SCHEMA, ...fields })
@@ -25,6 +26,11 @@ function required(value, name, max = 200) {
   return value
 }
 
+function currentClaims(history, now) {
+  const latest = new Map(history.map((claim) => [claim.tabId, claim]))
+  return [...latest.values()].filter((claim) => claim.status === 'active' && claim.expiresAt > now)
+}
+
 export class WorkstationContract {
   constructor({ funnel, recorder, file, flagFile, now = Date.now, onFlagRead = () => {} } = {}) {
     Object.assign(this, { funnel, recorder, file, flagFile, now, tail: Promise.resolve(), data: null,
@@ -33,36 +39,48 @@ export class WorkstationContract {
 
   async #load() {
     if (this.data) return this.data
-    const data = await readJson(this.file, empty())
-    if (this.data) return this.data
-    data.files ??= []
-    if (data.schema !== CONTRACT_SCHEMA || !['claims', 'notifications', 'flagReads', 'files'].every((key) => Array.isArray(data[key]))) {
-      throw new Error('The workstation contract store needs a supported schema.')
+    const saved = await readJson(this.file, empty())
+    const envelope = versionRecord(saved, 'workstation contract store')
+    const data = { ...envelope }
+    for (const key of ['claims', 'notifications', 'flagReads', 'files']) {
+      const records = key === 'files' ? envelope.files ?? [] : envelope[key]
+      data[key] = versionRecords(records, `workstation contract ${key}`)
     }
+    if (envelope !== saved || Object.keys(data).some((key) => data[key] !== saved[key])) await this.#save(data)
     this.data = data
     return data
   }
 
+  async #save(data) {
+    if (!this.file) return
+    await mkdir(dirname(this.file), { recursive: true })
+    const tmp = this.file + '.tmp'
+    await writeFile(tmp, JSON.stringify(data, null, 2))
+    await rename(tmp, this.file)
+  }
+
+  #queue(operation) {
+    const pending = this.tail.then(operation)
+    this.tail = pending.catch(() => {})
+    return pending
+  }
+
   #write(change) {
-    const operation = this.tail.then(async () => {
+    return this.#queue(async () => {
       const data = structuredClone(await this.#load())
       const result = change(data)
-      if (this.file) {
-        await mkdir(dirname(this.file), { recursive: true })
-        const tmp = this.file + '.tmp'
-        await writeFile(tmp, JSON.stringify(data, null, 2))
-        await rename(tmp, this.file)
-      }
+      await this.#save(data)
       this.data = data
       return structuredClone(result)
     })
-    this.tail = operation.catch(() => {})
-    return operation
   }
 
-  async snapshot() {
-    await this.tail
-    return structuredClone(await this.#load())
+  snapshot() {
+    return this.#queue(async () => structuredClone(await this.#load()))
+  }
+
+  async activeClaims() {
+    return currentClaims((await this.snapshot()).claims, this.now()).map(({ token, ...claim }) => claim)
   }
 
   async #storeBlob(bytes) {
@@ -109,7 +127,13 @@ export class WorkstationContract {
       case 'job.get':
         return record(this.funnel.get(required(input.id, 'job id')))
       case 'job.state': {
-        const job = this.funnel.get(required(input.id, 'job id'))
+        const id = required(input.id, 'job id')
+        if (options.funnelDrive && input.state !== undefined) {
+          if (input.state !== 'Queued') throw fail(400, 'The supported job transition is Queued.')
+          const job = await this.funnel.queueDrive(id)
+          return record({ id, state: job.stage, reason: job.reason, taskId: job.taskId })
+        }
+        const job = this.funnel.get(id)
         return record({ id: job.id, state: job.stage, reason: job.reason })
       }
       case 'file.put': {
@@ -193,8 +217,9 @@ export class WorkstationContract {
         const host = required(input.host, 'host')
         if (input.writer !== 'basic') throw fail(403, 'The extension remains read-only until it passes the shared contract and is enabled.')
         return this.#write((data) => {
-          const latest = data.claims.findLast((claim) => claim.tabId === tabId)
-          if (latest?.status === 'active' && latest.expiresAt > this.now()) throw fail(409, 'This tab already has a writer.')
+          const active = currentClaims(data.claims, this.now())
+          if (active.some((claim) => claim.tabId === tabId)) throw fail(409, 'This tab already has a writer.')
+          if (active.some((claim) => claim.jobId === jobId)) throw fail(409, 'This job already has a writer.')
           const claim = record({ tabId, jobId, host, writer: 'basic', token: randomUUID(), status: 'active',
             timestamp: timestamp(), expiresAt: this.now() + LEASE_MS })
           data.claims.push(claim)

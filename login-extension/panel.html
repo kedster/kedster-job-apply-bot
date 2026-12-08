@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Workstation Login Recorder</title>
+<style>
+  body{font:14px system-ui;margin:14px;color:#142335;background:#f6f8fb} h1{font-size:18px;margin:0 0 10px} h2{font-size:14px;margin:0 0 8px}
+  section,form{margin:10px 0;padding:10px;border:1px solid #d4dfeb;border-radius:6px;background:white} label{display:block;margin:7px 0}
+  input:not([type=checkbox]),select{box-sizing:border-box;width:100%;padding:6px} button{margin:3px 4px 3px 0;padding:5px 9px;cursor:pointer}
+  pre{font:11px ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere} #status{min-height:2em} [hidden]{display:none}
+</style>
+<h1>Login recorder</h1>
+<label>Workstation port <input id="port" type="number" min="1" max="65535" value="3002"></label>
+<button id="connect">Connect to task tab</button>
+<div id="status" role="status">Choose Record login on the workstation task, then open this extension in its Chrome tab.</div>
+<div id="connected" hidden>
+  <strong id="task"></strong>
+  <section>
+    <h2>Field mappings</h2>
+    <button id="pick-username">Pick username or email</button>
+    <button id="pick-password">Pick password</button>
+    <button id="stop-picker">Stop picker</button>
+    <pre id="mappings"></pre>
+    <button id="copy">Copy both mappings</button>
+  </section>
+  <section>
+    <h2>Login steps</h2>
+    <select id="step" aria-label="Login step"><option>Opened login form</option><option>Entered username</option><option>Reached password form</option><option>Signed in manually</option></select>
+    <button id="record-step">Record step</button>
+    <ol id="steps"></ol>
+  </section>
+  <form id="save" autocomplete="off">
+    <h2>Save working login</h2>
+    <label>Username or email <input id="username" required maxlength="320" autocomplete="off"></label>
+    <label>Password <input id="password" type="password" required maxlength="1024" autocomplete="new-password"></label>
+    <label><input id="working" type="checkbox" required> I signed in manually and verified this login works.</label>
+    <button type="submit">Save to Windows vault</button>
+  </form>
+  <section>
+    <h2>Signup or sign-in failed</h2>
+    <select id="reason" aria-label="Failure reason"><option value="signup">Signup failed</option><option value="verification">Verification failed</option><option value="credentials">Login did not work</option><option value="unavailable">Working credentials are unavailable</option></select>
+    <button id="failure">Record failure and clear login</button>
+  </section>
+</div>
+<script src="panel.js"></script>
+</html>

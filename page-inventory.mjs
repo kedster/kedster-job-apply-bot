@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { versionRecord, versionRecords } from './record-schema.mjs'
 
 export function copyPageText({ capturedAt, entries, truncated }) {
   const text = entries.flatMap((entry) => {
@@ -18,33 +19,46 @@ export class PageInventoryStore {
 
   async get(id) {
     if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error('Invalid task ID.')
-    if (this.cache.has(id)) return this.cache.get(id)
-    let inventories = []
-    if (this.directory) {
-      try {
-        inventories = JSON.parse(await readFile(join(this.directory, `${id}.json`), 'utf8'))
-        if (!Array.isArray(inventories)) throw new Error('Page inventories must be an array.')
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error
-      }
+    if (!this.cache.has(id)) {
+      const read = this.#load(id).catch((error) => {
+        this.cache.delete(id)
+        throw error
+      })
+      this.cache.set(id, read)
     }
-    this.cache.set(id, inventories)
-    return inventories
+    return this.cache.get(id)
+  }
+
+  async #load(id) {
+    if (!this.directory) return []
+    let saved
+    try {
+      saved = JSON.parse(await readFile(join(this.directory, `${id}.json`), 'utf8'))
+    } catch (error) {
+      if (error.code === 'ENOENT') return []
+      throw error
+    }
+    const migrated = versionRecords(saved, 'page inventory')
+    if (migrated !== saved) await this.#save(id, migrated)
+    return migrated
+  }
+
+  async #save(id, inventories) {
+    if (!this.directory) return
+    await mkdir(this.directory, { recursive: true })
+    const path = join(this.directory, `${id}.json`)
+    await writeFile(`${path}.tmp`, JSON.stringify(inventories, null, 2))
+    await rename(`${path}.tmp`, path)
   }
 
   async add(id, snapshot) {
     const previous = this.writes.get(id) ?? Promise.resolve()
     const write = previous.then(async () => {
       const inventories = [...await this.get(id)]
-      const inventory = { capturedAt: new Date().toISOString(), ...snapshot }
+      const inventory = versionRecord({ capturedAt: new Date().toISOString(), ...snapshot }, 'page inventory')
       inventories.push(inventory)
-      if (this.directory) {
-        await mkdir(this.directory, { recursive: true })
-        const path = join(this.directory, `${id}.json`)
-        await writeFile(`${path}.tmp`, JSON.stringify(inventories, null, 2))
-        await rename(`${path}.tmp`, path)
-      }
-      this.cache.set(id, inventories)
+      await this.#save(id, inventories)
+      this.cache.set(id, Promise.resolve(inventories))
       return inventory
     })
     this.writes.set(id, write.then(() => undefined, () => undefined))
@@ -141,6 +155,7 @@ export async function inspectPage(page) {
         label: label(node),
         selector: selector(node),
         tag,
+        ...(role && { role }),
         type: type || (tag === 'button' ? node.type : customField ? `custom:${role}` : ''),
         form: formNumber(node, customField),
         disabled: node.matches(':disabled') || node.getAttribute('aria-disabled') === 'true',

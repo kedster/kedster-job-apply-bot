@@ -1,12 +1,139 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { once } from 'node:events'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { Funnel } from './funnel.mjs'
 import { TaskStore } from './tasks.mjs'
 import { WorkstationContract } from './workstation-contract.mjs'
 import { Recorder } from './recorder.mjs'
+import { createApp } from './server.mjs'
+
+test('workstation imports Kedster captures once over MCP and discovers them in the background', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-kedster-import-'))
+  const captured = { id: 'captured', url: 'https://jobs.example/new', title: 'Platform Engineer', company: 'Example', state: 'captured' }
+  const records = [
+    captured,
+    { ...captured, id: 'existing', url: 'https://jobs.example/local?utm_source=mail' },
+    { ...captured, id: 'held', url: 'https://jobs.example/held', state: 'HELD' },
+    { ...captured, id: 'submitted', url: 'https://jobs.example/submitted', state: 'submitted' }
+  ]
+  let schema = 1
+  const remote = createServer(async (request, response) => {
+    if (request.headers.authorization !== 'Bearer fixture-kedster-token') return response.writeHead(401).end()
+    const server = new McpServer({ name: 'kedster-fixture', version: '1.0.0' })
+    server.registerTool('job.get', {}, async () => ({
+      content: [], structuredContent: { schema, jobs: records }
+    }))
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
+    response.on('close', () => { void server.close() })
+    await server.connect(transport)
+    await transport.handleRequest(request, response)
+  })
+  remote.listen(0, '127.0.0.1')
+  await once(remote, 'listening')
+  const options = { dataFile: join(dir, 'tasks.json'), checkLink: async () => ({ status: 'sign_in', detail: 'Fixture sign-in.' }), kedsterMcp: {
+    endpoint: `http://127.0.0.1:${remote.address().port}/mcp`, token: 'fixture-kedster-token'
+  } }
+  let app = await createApp(options)
+  t.after(async () => {
+    await app.close()
+    remote.closeAllConnections()
+    await new Promise((resolve) => remote.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  })
+  const start = async () => {
+    app.server.listen(0, '127.0.0.1')
+    await once(app.server, 'listening')
+    return `http://127.0.0.1:${app.server.address().port}`
+  }
+  let base = await start()
+  const pull = () => fetch(`${base}/api/funnel/import-kedster`, { method: 'POST' })
+  const { id: localId } = await app.funnel.create({ url: 'https://jobs.example/local' }, { review: false })
+  const response = await pull()
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { imported: 1, skipped: 3 })
+  const job = app.funnel.list().find((entry) => entry.id !== localId)
+  await app.funnel.settled()
+  assert.equal(job.title, 'Platform Engineer')
+  assert.equal(job.company, 'Example')
+  assert.equal(job.stage, 'Needs Review')
+  assert.equal(job.discoveryWork.status, 'needs_review')
+  assert.deepEqual(job.external_ids, ['kedster:captured'])
+  assert.equal(app.store.list().length, 0)
+  await app.close()
+
+  app = await createApp(options)
+  base = await start()
+  assert.deepEqual(await (await pull()).json(), { imported: 0, skipped: 4 })
+  assert.equal(app.funnel.list().length, 2)
+  schema = 2
+  assert.equal((await pull()).status, 502)
+  assert.equal(app.funnel.list().length, 2)
+})
+
+test('funnel migration preserves historical jobs and answers and is safe to rerun', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-legacy-funnel-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'funnel.json')
+  const historical = {
+    id: 'historical-job', url: 'https://jobs.example/previous/?utm_source=mail#form',
+    stage: 'Submitted', taskId: 'historical-task', createdAt: '2026-01-01T00:00:00Z',
+    answers: { website: 'https://personal.example/' }, discovery: { questions: [] },
+    files_used: [{ id: 'historical-file', kind: 'resume', version: 2 }]
+  }
+  const current = {
+    schema: 1, id: 'current-job', url: 'https://jobs.example/current', stage: 'Imported',
+    source: 'bookmark', prior_job_id: historical.id, external_ids: ['board:42'], files_used: [],
+    dedupe: { schema: 1, key: 'https://jobs.example/current', windowDays: 180 }
+  }
+  const answers = { website: 'https://saved.example/' }
+  const extra = { importedBy: 'original workstation' }
+  await writeFile(file, JSON.stringify({ jobs: [historical, current], answers, extra }))
+
+  const options = { file, tasks: new TaskStore(), profilePath: join(dir, 'profile.json') }
+  const funnel = new Funnel(options)
+  await funnel.load()
+  const store = new WorkstationContract({ funnel })
+  const migrated = {
+    ...historical, schema: 1, source: null, prior_job_id: null, external_ids: [],
+    dedupe: { schema: 1, key: 'https://jobs.example/previous', windowDays: 180 },
+    files_used: [{ ...historical.files_used[0], schema: 1 }]
+  }
+  assert.deepEqual(await store.call('job.get', { id: historical.id }), migrated)
+  assert.equal((await store.call('answer.get', { jobId: historical.id, key: 'website' })).value, historical.answers.website)
+  assert.equal((await store.call('answer.get', { jobId: current.id, key: 'website' })).value, answers.website)
+  const saved = await readFile(file, 'utf8')
+  assert.deepEqual(JSON.parse(saved), { schema: 1, jobs: [migrated, current], answers, extra })
+
+  // An already-migrated file needs no write, even when its formatting differs from the writer's.
+  const compact = JSON.stringify(JSON.parse(saved))
+  await writeFile(file, compact)
+  await new Funnel(options).load()
+  assert.equal(await readFile(file, 'utf8'), compact)
+})
+
+test('funnel migration leaves unsupported versions on disk intact', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-future-funnel-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'funnel.json')
+  const job = { id: 'job', url: 'https://jobs.example/posting', stage: 'Imported' }
+  for (const snapshot of [
+    { schema: 2, jobs: [job] },
+    { schema: 1, jobs: [{ ...job, schema: 2 }] },
+    { schema: 1, jobs: [{ ...job, dedupe: { schema: 2 } }] },
+    { schema: 1, jobs: [{ ...job, files_used: [{ schema: 2 }] }] }
+  ]) {
+    const contents = JSON.stringify(snapshot)
+    await writeFile(file, contents)
+    await assert.rejects(new Funnel({ file, tasks: new TaskStore() }).load(), /unsupported schema/i)
+    assert.equal(await readFile(file, 'utf8'), contents)
+  }
+})
 
 test('basic app contract stores versioned jobs, claims, flags, and notifications', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'workstation-contract-'))
@@ -59,6 +186,49 @@ test('basic app contract stores versioned jobs, claims, flags, and notifications
   assert.deepEqual(history.flagReads.map((item) => item.value), [false, true])
   assert.deepEqual(history.notifications, [notification])
   assert.ok(history.claims.every((item) => item.schema === 1))
+})
+
+test('contract store migrates legacy history and keeps existing tab claims active', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-legacy-contract-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'workstation-contract.json')
+  const options = { file, now: () => 1000 }
+  const claim = { tabId: 'saved-tab', host: 'jobs.example', jobId: 'job-id', writer: 'basic',
+    token: 'old-token', status: 'active', expiresAt: 2000 }
+  const notification = { id: 'old-note', jobId: claim.jobId, kind: 'held', channel: 'drawer', message: 'Review required.' }
+  const history = { schema: 1, claims: [claim], notifications: [notification], flagReads: [], metadata: { migratedFrom: 'local' } }
+  await writeFile(file, JSON.stringify(history))
+  const store = new WorkstationContract(options)
+  const [snapshot, attempt] = await Promise.allSettled([store.snapshot(), store.call('claim.acquire', claim)])
+  assert.deepEqual(snapshot.value, { ...history, claims: [{ ...claim, schema: 1 }],
+    notifications: [{ ...notification, schema: 1 }], files: [] })
+  assert.equal(attempt.reason.status, 409)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), snapshot.value)
+  assert.equal((await store.call('claim.release', { tabId: claim.tabId, token: claim.token })).status, 'released')
+
+  const unsupported = JSON.stringify({ ...history, notifications: [{ ...notification, schema: 2 }] })
+  await writeFile(file, unsupported)
+  await assert.rejects(new WorkstationContract(options).snapshot(), /unsupported schema/i)
+  assert.equal(await readFile(file, 'utf8'), unsupported)
+})
+
+test('reserved board IDs and posting screenshots round-trip through the local stores', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'workstation-reserved-records-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const options = { file: join(dir, 'funnel.json'), tasks: new TaskStore() }
+  const storeFile = join(dir, 'workstation-contract.json')
+  const funnel = new Funnel(options)
+  let store = new WorkstationContract({ file: storeFile, funnel })
+  const externalIds = ['greenhouse:1234', 'lever:abcd']
+  const job = await funnel.create({ url: 'https://jobs.example/capture' }, { review: false, externalIds })
+  const contentBase64 = Buffer.from('posting screenshot fixture').toString('base64')
+  const shot = await store.call('file.put', { jobId: job.id, kind: 'posting_shot', name: 'posting.png', contentBase64 })
+  const reopened = new Funnel(options)
+  await reopened.load()
+  store = new WorkstationContract({ file: storeFile, funnel: reopened })
+  assert.deepEqual((await store.call('job.get', { id: job.id })).external_ids, externalIds)
+  assert.deepEqual((await store.call('file.list', { jobId: job.id })).files, [shot])
+  assert.equal((await store.call('file.get', { id: shot.id })).contentBase64, contentBase64)
 })
 
 test('contract fixtures persist files, resolve reuse, read saved answers, and close traces', async (t) => {

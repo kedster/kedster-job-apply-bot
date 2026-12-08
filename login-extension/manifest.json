@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Workstation Login Recorder",
+  "version": "1.0.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx/jyVFIXpv0wDqC+SEckLa5eapKcziVxNUA/euPqETJ/rvFmAbX+m2+tEIvhmGWpiKx4QTrSceT6pqKfT5LutUyUENEERXL1SLXTzS3XzomleYZtSyV/VTwlCkedYuXnWimrDfxVR5RltsHMlQI4rsNhB5UcvQRqF7/6ugJ35tuIUfEP/CyCkKF5jXiNNsl8hPFoaYBKEUdwsoBL2nO9puUf+7GARuCppck46mVptMFuW/AVYvlur4No2BvElTUji95up15EEtSmB3J5KtMrt+u3OW72LVlPhfeoXzrbaV6WiZw7mgc+UwjLLMiXbqHr2vNxqbzSGmktJmanAgmjkQIDAQAB",
+  "permissions": ["activeTab", "scripting", "sidePanel", "clipboardWrite"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "side_panel": { "default_path": "panel.html" },
+  "action": { "default_title": "Workstation Login Recorder" }
+}

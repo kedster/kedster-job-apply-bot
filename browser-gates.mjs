@@ -8,8 +8,11 @@ export async function browserGate(page) {
       visible('input[autocomplete="one-time-code"]')) return 'email'
     if (/verify (?:that )?you(?: are|.re) human|complete (?:the )?(?:captcha|security check)|checking your browser/i.test(text) ||
       visible('iframe[src*="recaptcha"][src*="bframe"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"]')) return 'captcha'
-    if (/\/((?:sign|log)[- ]?in|sso|authenticate)(?:\/|$)/i.test(location.pathname) ||
-      (visible('input[type="password"]') && /sign in|log in|create account/i.test(heading))) return 'login'
+    const password = visible('input[type="password"]')
+    if (password && (/\bcreate (?:(?:an?|your) )?(?:candidate |applicant )?account\b|\b(?:sign up|registration)\b/i.test(heading) ||
+      /\/(?:register|signup|sign-up|create-account)(?:\/|$)/i.test(location.pathname) ||
+      visible('input[autocomplete="new-password"]'))) return 'account'
+    if (password || /\/((?:sign|log)[- ]?in|sso|authenticate)(?:\/|$)/i.test(location.pathname)) return 'login'
     if (/verify your identity|additional verification|security verification/i.test(heading)) return 'verification'
     return null
   })
@@ -18,6 +21,7 @@ export async function browserGate(page) {
 export const GATE_MESSAGES = {
   email: 'Email verification is waiting. Check your inbox and spam folder, enter the code in Chrome, then choose Continue.',
   captcha: 'CAPTCHA is waiting. Complete it in Chrome, then choose Continue.',
-  login: 'Sign-in is waiting. Sign in to your account in Chrome, then choose Continue.',
+  login: 'Sign-in is waiting. Sign in or choose Create Account on the employer’s page in Chrome, then choose Continue.',
+  account: 'Create your applicant account in this Chrome tab and complete any verification, then choose Continue.',
   verification: 'Verification is waiting. Complete it in Chrome, then choose Continue.'
 }

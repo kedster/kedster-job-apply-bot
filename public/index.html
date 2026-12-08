@@ -5,125 +5,252 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Job Apply Workstation</title>
 <style>
-  :root { --bg:#0b0f17; --panel:#111827; --panel2:#182033; --line:#26314a; --text:#e6ebf5; --muted:#8a96b2; --accent:#6d8dff; --ok:#3ecf8e; --warn:#f5b94a; --err:#ff6b6b; }
+  :root { color-scheme:dark; --bg:#11131c; --panel:#191c28; --panel2:#212535; --line:#33394e; --text:#eef0f9; --muted:#a8b1ca; --accent:#baa9ff; --ok:#77ddab; --warn:#f4c677; --err:#ff9b9b; --mono:ui-monospace,Consolas,monospace; --gutter:clamp(14px,3vw,42px); }
   * { box-sizing: border-box; }
-  body { margin:0; height:100vh; display:grid; grid-template-columns:320px 1fr 200px; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
-  aside, main { min-height:0; display:flex; flex-direction:column; }
-  aside { background:var(--panel); border-right:1px solid var(--line); }
-  #nav { border-right:0; border-left:1px solid var(--line); padding:16px 12px; gap:6px; }
-  h1 { font-size:15px; margin:0; padding:16px; border-bottom:1px solid var(--line); letter-spacing:.3px; }
-  h2 { font-size:12px; text-transform:uppercase; color:var(--muted); margin:0 0 8px; letter-spacing:.8px; }
-  button, input, select, textarea { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+  body { margin:0; min-height:100dvh; background:var(--bg); color:var(--text); font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  a { color:var(--accent); }
+  h1,h2,h3,p { margin:0; }
+  h1 { font-size:clamp(28px,3.2vw,40px); line-height:1.1; font-weight:750; letter-spacing:-.045em; }
+  h2 { font-size:16px; font-weight:700; letter-spacing:-.015em; }
+  button, input, select, textarea { max-width:100%; font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:7px; padding:6px 10px; }
+  button, input:not([type=checkbox]), select { min-height:36px; }
+  input[type=checkbox] { flex:none; margin:0; accent-color:var(--accent); vertical-align:middle; }
   button { cursor:pointer; } button:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#0b0f17; font-weight:600; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#211644; font-weight:700; }
   button.danger { color:var(--err); }
-  button:disabled { opacity:.45; cursor:not-allowed; }
-  form#add { padding:12px; display:grid; gap:8px; border-bottom:1px solid var(--line); }
-  #tasks { list-style:none; margin:0; padding:8px; overflow:auto; flex:1; display:grid; gap:8px; align-content:start; }
-  .task { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px; cursor:pointer; }
-  .task.selected { border-color:var(--accent); }
-  .task .title { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .task .url { color:var(--muted); font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .row { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px; }
-  .badge { font-size:11px; padding:2px 8px; border-radius:99px; background:#222c44; color:var(--muted); }
+  button:disabled { opacity:.52; cursor:default; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  [hidden] { display:none !important; }
+  .row,.actions,.header-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .row,.actions { margin-top:6px; }
+  #workstation-header { position:sticky; top:0; z-index:4; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px 16px; min-height:64px; padding:10px var(--gutter); background:var(--panel); border-bottom:1px solid var(--line); }
+  .location-trail { display:flex; flex-wrap:wrap; align-items:center; gap:10px; font-weight:700; }
+  .workspace-links { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+  .workspace-links a { color:var(--muted); text-decoration:none; border-radius:7px; padding:7px 9px; }
+  .workspace-links a:hover,.workspace-links a:focus-visible { color:var(--text); background:var(--panel2); }
+  #open-funnel { color:var(--accent); text-decoration:none; border-radius:7px; padding:5px 4px; }
+  #open-funnel:hover { text-decoration:underline; }
+  .trail-divider { color:var(--muted); font-weight:400; }
+  main { max-width:1660px; margin-inline:auto; padding:24px var(--gutter) 36px; min-width:0; }
+  .workspace-heading { display:flex; align-items:flex-end; justify-content:space-between; flex-wrap:wrap; gap:12px 20px; margin-bottom:16px; }
+  .workspace-heading .header-actions { padding-top:2px; }
+  .workspace-caption { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:8px; color:var(--muted); }
+  #workstation-layout { display:grid; grid-template-columns:minmax(0,1fr) clamp(280px,28vw,390px); grid-template-areas:"browser queue" "tools queue"; gap:14px; align-items:start; }
+  .workspace-card { background:var(--panel); border:1px solid var(--line); border-radius:12px; min-width:0; scroll-margin-top:82px; }
+  .browser-card { grid-area:browser; }
+  #tasks-pane { grid-area:queue; }
+  #task-tools { grid-area:tools; }
+  .section-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; min-width:0; padding:12px 14px; }
+  .section-head p { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  .browser-card .section-head { border-bottom:1px solid var(--line); }
+  form#add { padding:12px 14px; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; border-block:1px solid var(--line); }
+  #new-url { grid-column:1/-1; }
+  form#add input { min-width:0; width:100%; }
+  #tasks { list-style:none; margin:0; padding:12px; min-height:85px; max-height:58dvh; overflow:auto; display:grid; grid-template-columns:minmax(0,1fr); gap:8px; align-content:start; }
+  .task { min-width:0; background:var(--panel2); border:1px solid var(--line); border-radius:9px; padding:11px; cursor:pointer; overflow-wrap:anywhere; }
+  .task.selected { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,var(--panel2)); }
+  .task-header { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
+  .task .title { display:block; min-width:0; min-height:0; padding:0; border:0; background:none; text-align:left; font-weight:700; overflow-wrap:anywhere; }
+  .task .title:hover { color:var(--accent); }
+  .task .url { color:var(--muted); font-size:12px; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; margin-top:4px; }
+  .task .row button { min-height:32px; font-size:12px; padding:4px 8px; }
+  .badge { display:inline-flex; align-items:center; gap:6px; font-size:11px; padding:3px 7px; background:var(--panel2); color:var(--muted); border:1px solid var(--line); border-radius:20px; white-space:nowrap; }
+  .badge.live::before,.browser-state::before { content:''; width:7px; height:7px; background:currentColor; border-radius:50%; }
   .badge.running { color:var(--accent); } .badge.done { color:var(--ok); } .badge.failed { color:var(--err); }
   .badge.awaiting_approval, .badge.queued { color:var(--warn); }
-  .actions { display:flex; gap:4px; margin-top:8px; flex-wrap:wrap; }
-  .chip { font-size:11px; padding:1px 7px; border-radius:6px; border:1px solid var(--line); color:var(--muted); }
+  .chip { font-size:11px; padding:1px 6px; border-radius:5px; border:1px solid var(--line); color:var(--muted); }
   .chip.done { color:var(--ok); } .chip.running { color:var(--accent); } .chip.failed { color:var(--err); }
-  header.bar { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); }
-  #address { flex:1; color:var(--muted); font-family:ui-monospace,monospace; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; background:var(--bg); padding:6px 10px; border-radius:8px; }
-  #stage { flex:1; min-height:0; overflow:hidden; display:grid; place-items:center; background:#05070c; padding:12px; position:relative; }
-  #screen { max-width:100%; max-height:calc(100vh - 340px); object-fit:contain; border-radius:8px; border:1px solid var(--line); box-shadow:0 10px 40px #0008; }
-  #empty { color:var(--muted); }
-  #approval { display:none; position:absolute; bottom:20px; left:50%; transform:translateX(-50%); background:var(--panel); border:1px solid var(--warn); border-radius:12px; padding:12px 16px; gap:10px; align-items:center; box-shadow:0 10px 40px #000a; }
+  .browser-address { display:flex; align-items:center; gap:8px; margin:10px 12px 0; padding:7px 9px; background:var(--bg); border:1px solid var(--line); border-radius:7px; min-width:0; }
+  .address-label { color:var(--muted); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; }
+  #address { color:var(--text); font:12px/1.4 var(--mono); overflow-wrap:anywhere; }
+  #stage { min-height:clamp(170px,28vh,285px); display:grid; place-items:center; background:var(--panel2); border:1px solid var(--line); border-radius:9px; margin:10px 12px 12px; padding:14px; }
+  #stage.has-frame { min-height:0; background:#0b0d14; }
+  #screen { display:block; width:auto; height:auto; max-width:100%; max-height:min(52dvh,615px); object-fit:contain; border-radius:6px; }
+  #empty { display:grid; justify-items:center; gap:7px; color:var(--muted); text-align:center; max-width:360px; }
+  #empty strong { color:var(--text); font-size:16px; }
+  .browser-symbol { display:block; width:39px; height:32px; border:2px solid var(--accent); border-radius:6px; color:var(--accent); margin-bottom:3px; }
+  .browser-symbol::before { content:''; display:block; height:2px; background:currentColor; margin-top:6px; }
+  .browser-state { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:12px; }
+  .browser-state[data-live=true] { color:var(--ok); }
+  #approval { display:none; margin:0 12px 12px; background:var(--panel2); border:1px solid var(--warn); border-radius:8px; padding:8px 10px; gap:8px; align-items:center; flex-wrap:wrap; }
+  #attention-message { flex:1 1 220px; min-width:0; }
   #approval.show { display:flex; }
-  #panel { height:230px; border-top:1px solid var(--line); background:var(--panel); padding:10px 16px; overflow:auto; font-family:ui-monospace,monospace; font-size:12px; }
+  #nav { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:0 14px 12px; }
+  #nav button { padding:5px 8px; min-height:34px; font-size:12px; }
+  #nav button[aria-selected=true] { border-color:var(--accent); color:var(--accent); font-weight:700; }
+  #panel { min-height:105px; max-height:54dvh; border-top:1px solid var(--line); padding:12px 14px; overflow:auto; overflow-wrap:anywhere; }
+  #panel pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+  #panel .log { font:12px/1.5 var(--mono); padding:4px 0; border-bottom:1px solid var(--line); }
+  #panel .tool-section { border:1px solid var(--line); border-radius:8px; padding:10px; margin:10px 0; }
+  #panel .tool-section h3 { font-size:14px; margin-bottom:5px; }
+  .panel-empty { color:var(--muted); }
   .log.warn { color:var(--warn); } .log.error { color:var(--err); } .log .t { color:var(--muted); }
-  #nav button { text-align:left; } #nav button[aria-selected=true] { border-color:var(--accent); color:var(--accent); }
-  #nav .spacer { flex:1; }
-  textarea { width:100%; height:150px; font-family:ui-monospace,monospace; font-size:12px; }
-  @media (max-width:900px) { body { grid-template-columns:1fr; grid-template-rows:auto 1fr auto; height:auto; } }
-  dialog#funnel { width:min(1100px,96vw); height:90vh; padding:0; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:12px; }
+  textarea { width:100%; height:120px; font-family:var(--mono); font-size:12px; }
+  #workspace-message { color:var(--err); margin-bottom:12px; border:1px solid var(--err); border-radius:8px; padding:8px 12px; background:var(--panel); }
+  dialog#funnel { width:min(1720px,calc(100% - 16px)); height:calc(100dvh - 16px); max-width:none; max-height:none; padding:0; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; }
   dialog#funnel[open] { display:flex; flex-direction:column; }
   dialog::backdrop { background:#000a; }
-  .fhead { display:flex; gap:8px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
-  .fhead h3 { margin:0; flex:1; font-size:15px; }
-  .stages { display:flex; gap:6px; padding:8px 16px; flex-wrap:wrap; border-bottom:1px solid var(--line); }
-  .stages button { font-size:12px; padding:3px 10px; } .stages button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
-  .ftools { display:flex; gap:8px; padding:8px 16px; align-items:center; flex-wrap:wrap; border-bottom:1px solid var(--line); }
-  .fbody { flex:1; overflow:auto; padding:8px 16px; display:grid; gap:8px; align-content:start; }
-  .job { background:var(--panel2); border:1px solid var(--line); border-radius:10px; padding:10px; display:grid; gap:6px; }
-  .job .head { display:flex; gap:8px; align-items:center; }
-  .job .head .t { flex:1; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .fhead, .stages, .ftools { display:flex; gap:4px; align-items:center; padding:4px 7px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .fhead h3 { margin:0; flex:1 0 auto; font-size:14px; }
+  .stages button { font-size:12px; } .stages button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); }
+  .f-hint { color:var(--muted); font-size:12px; padding-block:3px; }
+  #f-search { flex:1 1 190px; min-width:0; }
+  #f-location { max-width:min(170px,42vw); }
+  #f-msg { padding:3px 7px; }
+  #f-msg:empty { display:none; }
+  .fbody { flex:1; min-height:0; overflow:auto; padding:5px 7px; display:grid; grid-template-columns:minmax(0,1fr); gap:5px; align-content:start; }
+  .fbody[data-mode=list] > :not(.job), .fbody > .job-expanded { grid-column:1/-1; }
+  .job { min-width:0; background:var(--panel2); border:1px solid var(--line); border-radius:7px; padding:5px 7px; display:grid; gap:3px; }
+  .job .head { display:flex; gap:5px; align-items:center; }
+  .job .head .t { flex:1; min-width:0; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .job .head .badge { white-space:nowrap; }
   .job .reason { color:var(--warn); font-size:12px; }
   .job.s-Failed .reason, .job.s-Needs\ Review .reason { color:var(--err); }
   .job .meta { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
-  .job ul { margin:2px 0 2px 18px; padding:0; font-size:12px; }
-  .job label.q { display:grid; gap:3px; font-size:12px; }
+  .job .job-url { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .job ul { margin:1px 0 1px 16px; padding:0; font-size:12px; }
+  .job label.q { display:grid; gap:2px; min-width:0; font-size:12px; }
   .job input.edit { width:100%; }
+  .job-edit-grid { display:grid; gap:4px; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); }
   table.preview { width:100%; border-collapse:collapse; font-size:12px; }
   table.preview th, table.preview td { border-bottom:1px solid var(--line); padding:4px 6px; text-align:left; overflow-wrap:anywhere; }
   .ok { color:var(--ok); } .warnc { color:var(--warn); } .errc { color:var(--err); }
-  #csv-text { height:110px; }
+  #csv-text { height:96px; }
+  #resume-library { width:min(680px,calc(100% - 16px)); max-height:calc(100dvh - 16px); padding:8px; overflow:auto; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; }
+  #resume-library-title { flex:1; margin:0; font-size:14px; }
+  #resume-library-status { margin:4px 0; }
+  #resume-library-status:empty { display:none; }
+  #review-carousel { border-top:1px solid var(--line); padding:10px 14px; }
+  .review-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .review-bar h2 { margin:0 4px 0 0; }
+  .review-bar .spacer { flex:1; }
+  #review-status, #review-image-caption { color:var(--muted); font-size:12px; }
+  #review-strip { display:flex; gap:4px; overflow-x:auto; padding-block:3px; }
+  #review-strip:empty { display:none; }
+  .review-thumb { flex:0 0 84px; width:84px; padding:0; overflow:hidden; }
+  .review-thumb img { display:block; width:100%; height:42px; object-fit:cover; object-position:top; background:var(--bg); }
+  .review-thumb span { display:block; padding:1px 3px; font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #review-settings, #review-image { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; }
+  #review-settings { width:min(400px,calc(100% - 16px)); padding:8px; }
+  #review-settings h3, #review-settings p { margin:3px 0 7px; }
+  #review-image { width:min(1280px,calc(100% - 16px)); max-width:none; height:calc(100dvh - 16px); max-height:none; padding:0; }
+  #review-image[open] { display:flex; flex-direction:column; }
+  #review-image .review-bar { padding:4px 7px; border-bottom:1px solid var(--line); }
+  #review-image-scroll { flex:1; min-height:0; overflow:auto; background:var(--bg); }
+  #review-image-shot { display:block; max-width:100%; height:auto; margin:auto; }
+
+  @media (min-width:1041px) { .fbody[data-mode=list] { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media (min-width:1600px) { .fbody[data-mode=list] { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+  @media (max-width:850px) {
+    #workstation-header { position:static; }
+    .workspace-card { scroll-margin-top:12px; }
+    #workstation-layout { grid-template-columns:minmax(0,1fr); grid-template-areas:"browser" "queue" "tools"; }
+    #tasks { max-height:42dvh; }
+  }
+  @media (max-width:680px) {
+    main { padding-top:15px; }
+    .workspace-heading { margin-bottom:12px; }
+    #stage { min-height:150px; }
+    #screen { max-height:40dvh; }
+    .fhead h3 { flex-basis:100%; }
+    .job .head { flex-wrap:wrap; }
+    .job .head .t { flex-basis:calc(100% - 24px); }
+  }
+  @media (pointer:coarse) { button, input:not([type=checkbox]), select { min-height:32px; } }
 </style>
 </head>
 <body>
-<aside id="tasks-pane" aria-label="Tasks">
-  <h1>Tasks</h1>
-  <form id="add" aria-label="Add task">
-    <input id="new-url" name="url" type="url" placeholder="Paste a job application URL" required aria-label="Job URL">
-    <input id="new-title" name="title" placeholder="Title (optional)" aria-label="Task title">
-    <button class="primary" type="submit" id="add-btn">Add task</button>
-  </form>
-  <ul id="tasks" aria-live="polite"></ul>
-</aside>
+<header id="workstation-header">
+  <nav class="location-trail" aria-label="Workspace navigation">
+    <a id="open-funnel" href="/#/funnel" aria-label="View Job Funnel">← Funnel</a>
+    <span class="trail-divider" aria-hidden="true">/</span><span aria-current="page">Workstation</span>
+  </nav>
+  <nav class="workspace-links" aria-label="Workstation sections"><a href="#browser-pane">Browser</a><a href="#tasks-pane">Task queue</a><a href="#task-tools">Task tools</a></nav>
+  <div class="header-actions">
+    <button id="open-chrome-profile" type="button">Chrome profile</button>
+    <button id="open-review-settings" type="button">Application settings</button>
+  </div>
+</header>
 
 <main aria-label="Workstation">
-  <header class="bar">
-    <strong>Workstation</strong>
-    <span id="address" data-testid="address">No page</span>
-    <button id="open-funnel" aria-label="View Job Funnel">View Job Funnel</button>
-    <button id="run-all" class="primary" aria-label="Run queue">Run queue</button>
-    <button id="pause" aria-label="Pause queue">Pause</button>
-  </header>
-  <div id="stage">
-    <span id="empty">Add a task and run it to watch the browser here.</span>
-    <img id="screen" alt="Live browser view" hidden>
-    <div id="approval" role="alertdialog" aria-label="Chrome needs your attention">
-      <span id="attention-message"></span>
-      <button class="primary" id="approve">Continue</button>
-      <button class="danger" id="reject">Stop</button>
+  <div class="workspace-heading">
+    <div><h1>Workstation</h1><div class="workspace-caption"><span class="badge live" id="runner-state">Connecting</span><span id="workspace-counts"></span></div></div>
+    <div class="header-actions" aria-label="Queue controls">
+      <button data-search-session type="button" hidden></button>
+      <button id="pause" type="button" aria-label="Pause queue">Pause queue</button>
+      <button id="run-all" type="button" class="primary" aria-label="Run queue">Run queue</button>
     </div>
   </div>
-  <div id="panel" role="log" aria-label="Panel"></div>
-</main>
+  <p id="workspace-message" role="status" hidden></p>
+  <div id="workstation-layout">
+    <section id="browser-pane" class="workspace-card browser-card" aria-labelledby="browser-title">
+      <div class="section-head"><h2 id="browser-title">Live browser</h2><span class="browser-state" id="browser-state">Standby</span></div>
+      <div class="browser-address"><span class="address-label">Page</span><span id="address" data-testid="address">No page open</span></div>
+      <div id="stage">
+        <div id="empty"><span class="browser-symbol" aria-hidden="true"></span><strong id="empty-title">No live page yet</strong>
+          <p id="empty-description">Add an application task or select one from the queue to open it here.</p>
+          <button id="browser-action" type="button">Add a task</button>
+        </div>
+        <img id="screen" alt="Live browser view" hidden>
+      </div>
+      <div id="approval" role="alertdialog" aria-label="Chrome needs your attention">
+        <span id="attention-message"></span>
+        <button class="primary" id="approve" type="button">Continue</button>
+        <button class="danger" id="reject" type="button">Stop task</button>
+      </div>
+      <section id="review-carousel" aria-label="Page screenshots">
+        <div class="review-bar">
+          <h2>Page screenshots</h2><span id="review-status" role="status">No screenshots yet</span><span class="spacer"></span>
+          <button id="review-scroll-back" aria-label="Scroll to earlier screenshots" type="button" disabled>‹</button>
+          <button id="review-scroll-next" aria-label="Scroll to later screenshots" type="button" disabled>›</button>
+          <button id="review-capture" type="button" disabled>Capture page</button>
+        </div>
+        <div id="review-strip"></div>
+      </section>
+    </section>
 
-<aside id="nav" aria-label="Navigation" role="tablist">
-  <h2>Navigate</h2>
-  <button role="tab" data-view="logs" aria-selected="true">Activity log</button>
-  <button role="tab" data-view="task" aria-selected="false">Task actions</button>
-  <button role="tab" data-view="master" aria-selected="false">Master helper</button>
-  <button role="tab" data-view="training" aria-selected="false">Training mode</button>
-  <button role="tab" data-view="feedback" aria-selected="false">Feedback notes</button>
-  <button role="tab" data-view="correction" aria-selected="false">Correct and rerun</button>
-  <button role="tab" data-view="api" aria-selected="false">AI / API</button>
-  <div class="spacer"></div>
-  <span class="badge" id="runner-state">idle</span>
-</aside>
+    <aside id="tasks-pane" class="workspace-card" aria-labelledby="queue-title">
+      <div class="section-head"><h2 id="queue-title">Task queue</h2><span class="badge" id="task-count">0 tasks</span></div>
+      <form id="add" aria-label="Add task">
+        <input id="new-url" name="url" type="url" placeholder="Application URL" required aria-label="Job URL">
+        <input id="new-title" name="title" placeholder="Task title (optional)" aria-label="Task title">
+        <button class="primary" type="submit" id="add-btn">Add task</button>
+      </form>
+      <ul id="tasks" aria-live="polite"></ul>
+    </aside>
+
+    <section id="task-tools" class="workspace-card" aria-labelledby="tools-title">
+      <div class="section-head"><h2 id="tools-title">Task tools</h2><p id="tools-context">Select a task to work on it</p></div>
+      <div id="nav" aria-label="Task tools" role="tablist">
+        <button id="tab-logs" role="tab" aria-controls="panel" data-view="logs" aria-selected="true">Activity log</button>
+        <button id="tab-task" role="tab" aria-controls="panel" data-view="task" aria-selected="false">Task actions</button>
+        <button id="tab-master" role="tab" aria-controls="panel" data-view="master" aria-selected="false">Master helper</button>
+        <button id="tab-training" role="tab" aria-controls="panel" data-view="training" aria-selected="false">Training mode</button>
+        <button id="tab-feedback" role="tab" aria-controls="panel" data-view="feedback" aria-selected="false">Feedback notes</button>
+        <button id="tab-correction" role="tab" aria-controls="panel" data-view="correction" aria-selected="false">Correct and rerun</button>
+        <button id="tab-api" role="tab" aria-controls="panel" data-view="api" aria-selected="false">AI / API</button>
+      </div>
+      <div id="panel" role="tabpanel" aria-labelledby="tab-logs" tabindex="0"></div>
+    </section>
+  </div>
+</main>
 
 <dialog id="funnel" aria-label="Job Funnel">
   <div class="fhead">
     <h3>Job Funnel</h3>
+    <button data-search-session type="button" hidden></button>
     <button id="f-find">Find jobs</button>
     <button id="f-add">Add job</button>
     <button id="f-import">Import CSV</button>
+    <button id="f-resumes" type="button">Manage résumés</button>
+    <button id="f-kedster" type="button" hidden>Import from Kedster</button>
     <button id="f-close" aria-label="Close funnel">Close</button>
   </div>
   <div class="stages" id="f-stages"></div>
-  <div class="ftools">Ready means discovered answers are available, not that every live form field has been checked. Validate the open screen before submission.</div>
+  <div class="ftools f-hint">Ready jobs have answers for discovered fields. Validate the form in Chrome before submitting.</div>
   <div class="ftools">
-    <input id="f-search" type="search" placeholder="Search company, title, URL, notes" aria-label="Search jobs" style="flex:1;min-width:200px">
+    <input id="f-search" type="search" placeholder="Search company, title, URL, notes" aria-label="Search jobs">
+    <select id="f-location" aria-label="Filter jobs by location"></select>
     <label><input type="checkbox" id="f-all"> Select all shown</label>
     <span class="badge" id="f-selected">0 selected</span>
     <button class="primary" id="f-run">Queue selected</button>
@@ -134,9 +261,43 @@
   <div class="fbody" id="f-body"></div>
 </dialog>
 
+<dialog id="resume-library" aria-labelledby="resume-library-title">
+  <div class="row">
+    <h3 id="resume-library-title">Résumé library</h3>
+    <button id="resume-library-close" type="button">Close</button>
+  </div>
+  <p id="resume-library-status" role="status"></p>
+  <div id="resume-library-content"></div>
+</dialog>
+
+<dialog id="review-settings" aria-labelledby="review-settings-title">
+  <form id="review-settings-form">
+    <h3 id="review-settings-title">Application settings</h3>
+    <label><input id="pre-submit-pause" type="checkbox"> Pause before submission</label>
+    <p>Review the page screenshots and choose Continue before you submit in Chrome.</p>
+    <div class="row"><button class="primary" type="submit">Save</button><button id="review-settings-close" type="button">Close</button></div>
+    <div id="review-settings-status" role="status"></div>
+  </form>
+</dialog>
+
+<dialog id="review-image" aria-label="Saved application screenshot">
+  <div class="review-bar">
+    <button id="review-image-back" aria-label="Previous screenshot" type="button">‹</button>
+    <button id="review-image-next" aria-label="Next screenshot" type="button">›</button>
+    <span id="review-image-caption"></span>
+    <span class="spacer"></span>
+    <button id="review-image-close" type="button">Close</button>
+  </div>
+  <div id="review-image-scroll"><img id="review-image-shot" alt="Saved application page"></div>
+</dialog>
+
 <script>
 const $ = (id) => document.getElementById(id)
 let tasks = [], logs = [], runner = {}, selected = null, view = 'logs'
+let visibleFrame = null
+let focusError = ''
+let searchSession = null
+let reviewStripKey = '', reviewImage = null
 const masterResults = new Map()
 let trainingSelection = null, trainingMessage = '', trainingFrameToken = null
 const feedbackResults = new Map()
@@ -149,11 +310,14 @@ const api = async (path, method = 'GET', body) => {
   if (!res.ok) {
     const message = data.error || res.statusText
     addLog({ time: new Date().toISOString(), level: 'error', message })
+    $('workspace-message').textContent = message
+    $('workspace-message').hidden = false
     if (view === 'training') { trainingMessage = message; renderPanel() }
     if (view === 'feedback') { feedbackMessage = message; const target = document.querySelector('#feedback-message'); if (target) target.textContent = message }
     if (view === 'correction') { correctionMessage = message; const target = document.querySelector('#correction-message'); if (target) target.textContent = message }
     throw new Error(message)
   }
+  if (method !== 'GET') $('workspace-message').hidden = true
   return data
 }
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n }
@@ -161,30 +325,144 @@ const act = (fn) => (...args) => fn(...args).catch(() => {})
 
 function addLog(entry) { logs.push(entry); logs = logs.slice(-300); if (view === 'logs') renderPanel() }
 
+const waitingTask = () => tasks.find((task) => task.status === 'awaiting_approval' && (!selected || selected === task.id))
+
+function selectTask(task) {
+  focusError = ''
+  if (selected !== task.id) {
+    selected = task.id
+    feedbackMessage = ''; correctionScan = null; correctionMessage = ''; trainingFrameToken = null
+    renderTasks(); renderPanel(); renderRunner(); renderReviewCarousel()
+    if (view === 'feedback') act(() => loadFeedback(task.id))()
+  }
+  api(`/api/tasks/${task.id}/focus`, 'POST').catch((error) => {
+    if (selected !== task.id) return
+    focusError = error.message
+    renderRunner()
+  })
+}
+
+const reviewTask = () => tasks.find((task) => task.id === (selected || runner.pageTaskId)) ??
+  (!selected && tasks.findLast((task) => task.reviewScreenshots?.length))
+
+const screenshotUrl = (task, shot) => `/api/tasks/${task.id}/screenshots/${shot.id}?v=${encodeURIComponent(shot.capturedAt)}`
+
+function showReviewImage(task, index) {
+  const shot = task.reviewScreenshots?.[index]
+  if (!shot) return
+  reviewImage = { taskId: task.id, index }
+  $('review-image-caption').textContent = `${index + 1} of ${task.reviewScreenshots.length} · ${shot.title}`
+  $('review-image-shot').src = screenshotUrl(task, shot)
+  $('review-image-shot').alt = shot.title
+  $('review-image-back').disabled = index === 0
+  $('review-image-next').disabled = index === task.reviewScreenshots.length - 1
+  if (!$('review-image').open) $('review-image').showModal()
+  $('review-image-scroll').scrollTop = 0
+}
+
+function renderReviewCarousel() {
+  const task = reviewTask()
+  if (!task) {
+    if (reviewStripKey) $('review-strip').replaceChildren()
+    reviewStripKey = ''
+    $('review-status').textContent = 'No screenshots yet'
+    $('review-capture').disabled = true
+    $('review-scroll-back').disabled = $('review-scroll-next').disabled = true
+    return
+  }
+  const shots = task.reviewScreenshots ?? []
+  const busy = task.status === 'running' || task.status === 'queued'
+  const key = JSON.stringify([task.id, busy, shots])
+  if (key === reviewStripKey) return
+  reviewStripKey = key
+  $('review-status').textContent = shots.length ? `${shots.length} saved · ${task.title}` : 'No screenshots yet'
+  $('review-capture').disabled = busy
+  $('review-scroll-back').disabled = $('review-scroll-next').disabled = shots.length < 2
+  const strip = $('review-strip')
+  strip.replaceChildren(...shots.map((shot, index) => {
+    const image = el('img', { src: screenshotUrl(task, shot), loading: 'lazy', alt: '' })
+    const thumb = el('button', { type: 'button', className: 'review-thumb', title: shot.title,
+      ariaLabel: `View screenshot ${index + 1}: ${shot.title}` }, image, el('span', { textContent: shot.title }))
+    thumb.onclick = () => showReviewImage(task, index)
+    return thumb
+  }))
+}
+
+for (const [control, direction] of [['review-scroll-back', -1], ['review-scroll-next', 1]]) {
+  $(control).onclick = () => $('review-strip').scrollBy({ left: 176 * direction, behavior: 'smooth' })
+}
+for (const [control, direction] of [['review-image-back', -1], ['review-image-next', 1]]) {
+  $(control).onclick = () => {
+    const task = tasks.find((candidate) => candidate.id === reviewImage?.taskId)
+    if (task) showReviewImage(task, reviewImage.index + direction)
+  }
+}
+$('review-image-close').onclick = () => $('review-image').close()
+$('review-capture').onclick = async () => {
+  const task = reviewTask()
+  if (!task) return
+  const button = $('review-capture')
+  button.disabled = true
+  try { await api(`/api/tasks/${task.id}/screenshots`, 'POST') } catch (error) {
+    if (reviewTask()?.id === task.id) $('review-status').textContent = error.message
+  } finally {
+    const current = reviewTask()
+    button.disabled = !current || ['running', 'queued'].includes(current.status)
+  }
+}
+$('open-review-settings').onclick = async () => {
+  const box = $('pre-submit-pause'), status = $('review-settings-status')
+  const save = $('review-settings-form').querySelector('button[type=submit]')
+  box.disabled = save.disabled = true
+  status.textContent = 'Loading settings…'
+  $('review-settings').showModal()
+  try {
+    box.checked = (await api('/api/settings')).pauseBeforeSubmit
+    status.textContent = ''
+    box.disabled = save.disabled = false
+  } catch (error) { status.textContent = error.message }
+}
+$('review-settings-close').onclick = () => $('review-settings').close()
+$('review-settings-form').onsubmit = async (event) => {
+  event.preventDefault()
+  const save = event.submitter
+  save.disabled = true
+  try {
+    await api('/api/settings', 'PATCH', { pauseBeforeSubmit: $('pre-submit-pause').checked })
+    $('review-settings').close()
+  } catch (error) { $('review-settings-status').textContent = error.message } finally { save.disabled = false }
+}
+
 function renderTasks() {
   const list = $('tasks'); list.replaceChildren()
+  const count = tasks.length
+  $('task-count').textContent = `${count} ${count === 1 ? 'task' : 'tasks'}`
+  const queued = tasks.filter(task => task.status === 'queued').length
+  const waitingCount = tasks.filter(task => task.status === 'awaiting_approval').length
+  $('workspace-counts').textContent = `${queued} queued · ${waitingCount} awaiting review`
+  if (!count) list.append(el('li', { className: 'panel-empty', textContent: 'No tasks yet. Add an application URL to start the queue.' }))
   for (const task of tasks) {
     const busy = ['running', 'awaiting_approval'].includes(task.status)
     const li = el('li', { className: 'task' + (task.id === selected ? ' selected' : '') })
     li.dataset.taskId = task.id; li.dataset.status = task.status
-    li.onclick = () => {
-      selected = task.id; feedbackMessage = ''; correctionScan = null; correctionMessage = ''; renderTasks(); renderPanel()
-      if (view === 'feedback') act(() => loadFeedback(task.id))()
-    }
-    li.append(el('div', { className: 'title', textContent: task.title }), el('div', { className: 'url', textContent: task.url }))
+    li.onclick = () => selectTask(task)
+    const state = el('span', { className: 'badge ' + task.status, textContent: task.status.replace('_', ' ') })
+    li.append(el('div', { className: 'task-header' },
+      el('button', { type: 'button', className: 'title', textContent: task.title, ariaPressed: String(task.id === selected) }), state),
+      el('div', { className: 'url', title: task.url, textContent: task.url }))
     const chips = el('div', { className: 'actions' })
     for (const a of task.actions) chips.append(el('span', { className: 'chip ' + a.status, textContent: a.type, title: a.error || a.status }))
     li.append(chips)
     if (task.error) li.append(el('div', { className: 'url', style: 'color:var(--err)', textContent: task.error }))
     if (task.attention) li.append(el('div', { role: 'alert', textContent: task.attention }))
     if (task.pending?.length) li.append(el('div', { className: 'url', textContent: 'Review: ' + task.pending.join(', ') }))
-    const row = el('div', { className: 'row' }, el('span', { className: 'badge ' + task.status, textContent: task.status.replace('_', ' ') }))
+    const row = el('div', { className: 'row' })
     if (task.prepared || task.status === 'awaiting_approval') {
       const focus = el('button', { textContent: task.status === 'awaiting_approval' ? 'Open Chrome tab'
         : task.confirmed ? 'Open confirmation' : 'Open prepared form' })
       focus.onclick = (event) => {
         event.stopPropagation()
-        act(() => api(`/api/tasks/${task.id}/focus`, 'POST'))()
+        selectTask(task)
       }
       row.append(focus)
     }
@@ -200,18 +478,29 @@ function renderTasks() {
     run.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}/queue`, 'POST'))() }
     const stop = el('button', { textContent: 'Stop', disabled: !busy && task.status !== 'queued' })
     stop.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}/stop`, 'POST'))() }
-    const del = el('button', { className: 'danger', textContent: 'Delete', disabled: busy })
-    del.onclick = (e) => { e.stopPropagation(); act(() => api(`/api/tasks/${task.id}`, 'DELETE'))() }
+    const del = el('button', { className: 'danger', textContent: 'Delete job', disabled: task.status === 'running' || (task.status === 'awaiting_approval' && task.submitAttempted) })
+    del.onclick = (e) => {
+      e.stopPropagation()
+      if (confirm(`Delete ${task.title} and its saved login?`)) act(() => api(`/api/tasks/${task.id}`, 'DELETE'))()
+    }
+    if (task.status === 'running') {
+      const pause = el('button', { textContent: 'Pause task' })
+      pause.onclick = (event) => { event.stopPropagation(); act(() => api(`/api/tasks/${task.id}/pause`, 'POST'))() }
+      row.append(pause)
+    }
     row.append(run, stop, del); li.append(row); list.append(li)
   }
-  const waiting = tasks.find((t) => t.status === 'awaiting_approval')
+  const waiting = waitingTask()
   $('approval').classList.toggle('show', Boolean(waiting))
   $('attention-message').textContent = waiting?.attention ?? ''
 }
 
 function renderPanel() {
   const panel = $('panel'); panel.replaceChildren()
+  panel.setAttribute('aria-labelledby', `tab-${view}`)
+  $('tools-context').textContent = tasks.find(task => task.id === selected)?.title ?? 'Select a task to work on it'
   if (view === 'logs') {
+    if (!logs.length) panel.append(el('p', { className: 'panel-empty', textContent: 'Workstation activity will appear here.' }))
     for (const l of logs) panel.append(el('div', { className: 'log ' + l.level }, el('span', { className: 't', textContent: new Date(l.time).toLocaleTimeString() + ' ' }), l.message))
     panel.scrollTop = panel.scrollHeight
   } else if (view === 'task') {
@@ -221,7 +510,53 @@ function renderPanel() {
     const save = el('button', { className: 'primary', textContent: 'Save actions' })
     const msg = el('span', { className: 'badge' })
     save.onclick = async () => { try { await api(`/api/tasks/${task.id}`, 'PATCH', { actions: JSON.parse(area.value) }); msg.textContent = 'Saved' } catch (e) { msg.textContent = e.message } }
-    panel.append(el('div', { textContent: 'Actions run top to bottom: open, fill, click, type, wait, screenshot, submit.' }), area, el('div', { className: 'row' }, save, msg))
+    panel.append(el('div', { textContent: 'Actions run from top to bottom. Manual steps pause for your input in Chrome.' }), area, el('div', { className: 'row' }, save, msg))
+    const loginPath = `/api/tasks/${task.id}/login`
+    const editableLogin = !['running', 'queued'].includes(task.status) && !task.submitAttempted && !task.confirmed
+    const loginDetails = el('section', { className: 'tool-section' }, el('h3', { textContent: 'Browser login' }))
+    if (task.login?.ref) loginDetails.append(el('div', { textContent: `Login saved for ${task.login.origin}` }))
+    if (task.login?.failure) loginDetails.append(el('div', { role: 'alert', textContent: task.login.failure }))
+    for (const [key, label] of [['username', 'Username or email'], ['password', 'Password']]) {
+      const mapping = task.login?.mappings?.[key]
+      loginDetails.append(el('div', { className: 'meta', textContent: mapping
+        ? `${label} · ${mapping.selector} · (${mapping.x}, ${mapping.y})` : `${label} · No field mapping saved` }))
+    }
+    if (task.login?.steps?.length) loginDetails.append(el('ol', {}, ...task.login.steps.map((step) => el('li', { textContent: step }))))
+    const record = el('button', { type: 'button', textContent: 'Record login in Chrome', disabled: !editableLogin })
+    record.onclick = act(async () => {
+      await api(loginPath, 'POST', { operation: 'record' })
+      msg.textContent = 'Open the Workstation Login Recorder extension in this task’s Chrome tab.'
+    })
+    const reuse = el('button', { type: 'button', textContent: 'Fill saved login in Chrome', disabled: !editableLogin || !task.login?.ref })
+    reuse.onclick = act(async () => { await api(loginPath, 'POST', { operation: 'fill' }); msg.textContent = 'Review the login fields and sign in manually in Chrome.' })
+    loginDetails.append(el('div', { className: 'row' }, record, reuse))
+    if (editableLogin) {
+      const reason = el('select', { ariaLabel: 'Login failure reason' }, ...[
+        ['signup', 'Signup failed'], ['verification', 'Verification failed'], ['credentials', 'Login did not work'], ['unavailable', 'Working credentials are unavailable']
+      ].map(([value, textContent]) => el('option', { value, textContent })))
+      const failLogin = el('button', { type: 'button', textContent: 'Record signup failure' })
+      failLogin.onclick = act(() => api(loginPath, 'POST', { operation: 'failure', reason: reason.value }))
+      loginDetails.append(el('div', { className: 'row' }, reason, failLogin))
+    }
+    panel.append(loginDetails)
+    if (task.status === 'awaiting_approval') {
+      const input = el('input', { ariaLabel: 'Completed manual step', placeholder: 'Describe the step you completed', maxLength: 500, required: true })
+      const button = el('button', { type: 'submit', textContent: 'Remember manual step' })
+      const form = el('form', { className: 'row' }, input, button)
+      form.onsubmit = (event) => {
+        event.preventDefault()
+        act(async () => {
+          await api(`/api/tasks/${task.id}/manual-step`, 'POST', { message: input.value })
+          input.value = ''
+          msg.textContent = 'Saved as a manual prompt for future reruns.'
+        })()
+      }
+      panel.append(form)
+    }
+    if (task.handoffHistory?.length) {
+      panel.append(el('section', { className: 'tool-section' }, el('h3', { textContent: 'Task handoff history' }), el('ul', {},
+        ...[...task.handoffHistory].reverse().map(({ message, at }) => el('li', { textContent: `${new Date(at).toLocaleString()} · ${message}` })))))
+    }
     const trace = el('div')
     const tracePath = `/api/tasks/${task.id}/trace`
     const showTrace = ({ meta, fields, candidates }) => {
@@ -361,7 +696,7 @@ function renderPanel() {
     refresh.onclick = act(async () => {
       const frame = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'frame' })
       if (selected !== id || view !== 'training') return
-      showFrame(frame)
+      showFrame({ ...frame, taskId: id })
       trainingFrameToken = frame.token
       trainingSelection = null
       trainingMessage = 'Click a text field or dropdown in the browser image.'
@@ -385,7 +720,7 @@ function renderPanel() {
         trainingMessage = result.saved ? 'Correction applied and saved for matching fields on future runs.' : 'Correction applied; no reusable answer saved.'
         renderPanel()
         const frame = await api(`/api/tasks/${id}/train`, 'POST', { operation: 'frame' })
-        if (selected === id && view === 'training') { showFrame(frame); trainingFrameToken = frame.token }
+        if (selected === id && view === 'training') { showFrame({ ...frame, taskId: id }); trainingFrameToken = frame.token }
       })
       const row = el('div', { className: 'row' }, el('span', { textContent: field.label || '(unlabelled field)' }), input,
         el('label', {}, reuse, ' Reuse on matching fields in future runs'), apply)
@@ -405,21 +740,44 @@ function renderPanel() {
       input.focus()
     }
   } else {
-    panel.append(el('div', { textContent: 'API reference is at /api. Use Continue for a sign-in or verification hold. Submit the prepared form in Chrome.' }))
+    panel.append(el('a', { href: '/api', textContent: 'Open workstation API reference' }),
+      el('p', { textContent: 'Use Continue for a sign-in or verification hold. Submit the prepared form in Chrome.' }))
   }
 }
 
 function renderRunner() {
-  $('runner-state').textContent = runner.paused ? 'paused'
-    : runner.nextStartAt ? `next start ${new Date(runner.nextStartAt).toLocaleTimeString()}`
-    : runner.running ? 'running' : runner.queued?.length ? 'queued ' + runner.queued.length : 'idle'
-  $('address').textContent = runner.url || 'No page'
+  const status = runner.paused ? 'Paused' : runner.nextStartAt ? `Next start ${new Date(runner.nextStartAt).toLocaleTimeString()}`
+    : runner.running ? 'Running' : runner.queued?.length ? 'Queued' : 'Idle'
+  const statusBadge = $('runner-state')
+  statusBadge.textContent = status
+  statusBadge.classList.toggle('running', Boolean(runner.running))
+  const matchingFrame = Boolean(visibleFrame && (!selected || visibleFrame.taskId === selected))
+  $('stage').classList.toggle('has-frame', matchingFrame)
+  $('screen').hidden = !matchingFrame
+  $('empty').hidden = matchingFrame
+  $('browser-state').dataset.live = String(matchingFrame)
+  $('browser-state').textContent = matchingFrame ? 'Live' : 'Standby'
+  const task = tasks.find(item => item.id === selected)
+  if (!matchingFrame) {
+    $('empty-title').textContent = task ? 'Waiting for a browser view' : 'No live page yet'
+    $('empty-description').textContent = task ? 'Open this task in Chrome to preview the current page.' : 'Add an application task or select one from the queue.'
+    $('browser-action').textContent = task ? 'Open task in Chrome' : tasks.length ? 'Go to task queue' : 'Add a task'
+  }
+  $('address').textContent = focusError || (matchingFrame && visibleFrame.url) ||
+    ((!selected || selected === runner.pageTaskId) && runner.url) || task?.url || 'No page open'
+}
+
+$('browser-action').onclick = () => {
+  const task = tasks.find(item => item.id === selected)
+  if (task) selectTask(task)
+  else ($('tasks').querySelector('.title') ?? $('new-url')).focus()
 }
 
 function showFrame(frame) {
+  if (selected && frame.taskId !== selected) return
+  visibleFrame = frame
   $('screen').src = 'data:image/jpeg;base64,' + frame.data
-  $('screen').hidden = false; $('empty').hidden = true
-  if (frame.url) $('address').textContent = frame.url
+  renderRunner()
 }
 
 $('screen').onclick = act(async (event) => {
@@ -441,16 +799,44 @@ $('add').onsubmit = (e) => {
   act(async () => { await api('/api/tasks', 'POST', { url: $('new-url').value, title: $('new-title').value || undefined }); $('add').reset() })()
 }
 $('run-all').onclick = act(() => api('/api/queue/start', 'POST'))
+$('open-chrome-profile').onclick = act(() => api('/api/chrome/open', 'POST'))
 $('pause').onclick = act(() => api('/api/queue/pause', 'POST'))
-$('approve').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status === 'awaiting_approval')?.id}/approve`, 'POST'))
-$('reject').onclick = act(() => api(`/api/tasks/${tasks.find((t) => t.status === 'awaiting_approval')?.id}/reject`, 'POST'))
-for (const b of document.querySelectorAll('#nav [data-view]')) b.onclick = () => {
+function renderSearchSession(state) {
+  searchSession = state
+  for (const button of document.querySelectorAll('[data-search-session]')) {
+    button.hidden = !state?.required
+    button.textContent = state?.active ? 'End search session' : 'Start search session'
+    button.title = state?.active ? 'Stop starting new job-site requests' : 'Allow job discovery and preparation when you are ready'
+  }
+}
+for (const button of document.querySelectorAll('[data-search-session]')) {
+  button.onclick = act(async () => {
+    button.disabled = true
+    try { renderSearchSession(await api(`/api/search-session/${searchSession.active ? 'end' : 'start'}`, 'POST')) }
+    finally { button.disabled = false }
+  })
+}
+for (const action of ['approve', 'reject']) $(action).onclick = act(async () => {
+  const task = waitingTask()
+  if (task) await api(`/api/tasks/${task.id}/${action}`, 'POST')
+})
+const toolTabs = [...document.querySelectorAll('#nav [data-view]')]
+for (const b of toolTabs) b.onclick = () => {
   view = b.dataset.view
   if (view === 'feedback') feedbackMessage = ''
-  for (const o of document.querySelectorAll('#nav [data-view]')) o.setAttribute('aria-selected', o === b)
+  for (const o of toolTabs) o.setAttribute('aria-selected', o === b)
   renderPanel()
   if (view === 'feedback' && selected) act(() => loadFeedback(selected))()
 }
+$('nav').addEventListener('keydown', event => {
+  const index = toolTabs.indexOf(document.activeElement)
+  if (index === -1 || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+  event.preventDefault()
+  const target = event.key === 'Home' ? 0 : event.key === 'End' ? toolTabs.length - 1 :
+    (index + (event.key === 'ArrowLeft' ? -1 : 1) + toolTabs.length) % toolTabs.length
+  toolTabs[target].focus()
+  toolTabs[target].click()
+})
 
 async function loadFeedback(id) {
   feedbackResults.set(id, await api(`/api/tasks/${id}/feedback`))
@@ -460,7 +846,7 @@ async function loadFeedback(id) {
 /* ---------- Job Funnel ---------- */
 let funnel = { jobs: [], stages: [], maxRun: 1000 }
 let resumeOptions = []
-let stageFilter = null, mode = 'list', preview = null, csvSource = ''
+let stageFilter = null, locationFilter = '', resumeTypeFilter = '', mode = 'list', preview = null, csvSource = ''
 let searchInput = null, searchResults = null
 const picked = new Set(), open = new Set()
 
@@ -477,29 +863,139 @@ const fact = (fn) => async () => {
   }
 }
 function setMsg(text, lines = []) {
-  const box = $('f-msg') || $('f-body').insertAdjacentElement('beforebegin', el('div', { id: 'f-msg', className: 'errc', role: 'alert', style: 'padding:4px 16px' }))
+  const box = $('f-msg') || $('f-body').insertAdjacentElement('beforebegin', el('div', { id: 'f-msg', className: 'errc', role: 'alert' }))
   box.replaceChildren(text, ...lines.map((l) => el('div', { textContent: l })))
 }
 async function loadFunnel() {
   const [state, resumes] = await Promise.all([fcall('/api/funnel'), fcall('/api/funnel/resumes')])
   funnel = state
+  $('f-kedster').hidden = !state.kedsterConfigured
   resumeOptions = resumes
   renderFunnel()
 }
-const stageCounts = () => Object.fromEntries(funnel.stages.map((s) => [s, funnel.jobs.filter((j) => j.stage === s).length]))
+
+const resumeEndpoint = '/api/funnel/resumes'
+
+async function readResumeUpload(file) {
+  if (file.size > 12 * 1024 * 1024) throw new Error('Choose a résumé up to 12 MiB.')
+  const encoded = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(new Error('Could not read the résumé file.'))
+    reader.readAsDataURL(file)
+  })
+  return { name: file.name, contentBase64: encoded }
+}
+
+async function changeResume(button, action) {
+  const status = $('resume-library-status')
+  if (status.textContent === 'Saving…') return
+  button.disabled = true
+  status.textContent = 'Saving…'
+  try {
+    await action()
+    await loadFunnel()
+    renderResumeLibrary()
+    status.textContent = 'Résumé library updated.'
+  } catch (error) {
+    status.textContent = error.message
+  } finally { button.disabled = false }
+}
+
+function resumeForm(item) {
+  const form = el('form', { className: 'job' })
+  const label = el('input', { required: true, maxLength: 100, value: item?.label ?? '' })
+  const keywords = el('input', { value: item?.titleKeywords.join(', ') ?? '' })
+  const facts = el('textarea', { maxLength: 7000, value: item?.draftingFacts ?? '' })
+  const file = el('input', { type: 'file', accept: '.pdf,.doc,.docx,.rtf,.txt,.md,.markdown', required: !item })
+  const makeDefault = el('input', { type: 'checkbox', checked: Boolean(item?.isDefault), disabled: Boolean(item?.isDefault) })
+  const submit = el('button', { type: 'submit', className: 'primary', textContent: item ? 'Save résumé' : 'Upload résumé' })
+  const field = (name, control) => el('label', { className: 'q' }, el('span', { textContent: name }), control)
+  form.append(field('Label', label), field('Job-title keywords, separated by commas', keywords),
+    field(item ? 'Replacement file' : 'Résumé file (Markdown is formatted as PDF)', file),
+    el('details', {}, el('summary', { textContent: 'Optional drafting facts' }), field('Extra facts for job-answer drafts', facts)),
+    el('label', { className: 'meta' }, makeDefault, ' Use as default résumé'), el('div', { className: 'row' }, submit))
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    changeResume(submit, async () => {
+      const body = { label: label.value, titleKeywords: keywords.value.split(',').map((word) => word.trim()).filter(Boolean),
+        draftingFacts: facts.value, ...(makeDefault.checked && !makeDefault.disabled && { makeDefault: true }) }
+      if (file.files[0]) body.file = await readResumeUpload(file.files[0])
+      await fcall(item ? `${resumeEndpoint}/${item.id}` : resumeEndpoint, item ? 'PATCH' : 'POST', body)
+    })
+  }
+  return form
+}
+
+function renderResumeLibrary() {
+  const content = $('resume-library-content')
+  // File-type filtering adapted from RealResume's recruiter page.
+  const fileType = (item) => (item.sourceFilename ?? item.filename).split('.').slice(1).pop()?.toUpperCase() ?? 'Other'
+  const types = [...new Set(resumeOptions.map(fileType))].sort()
+  if (!types.includes(resumeTypeFilter)) resumeTypeFilter = ''
+  const filtered = resumeOptions.filter((item) => !resumeTypeFilter || fileType(item) === resumeTypeFilter)
+  const active = filtered.filter((item) => !item.archived)
+  const archived = filtered.filter((item) => item.archived)
+  const row = (item) => {
+    const path = `${resumeEndpoint}/${item.id}`
+    const card = el('div', { className: 'job' })
+    const status = [item.filename, item.sourceFilename, `Version ${item.version}`, item.isDefault && 'Default', !item.available && 'File missing'].filter(Boolean).join(' · ')
+    const move = el('button', { type: 'button', textContent: item.archived ? 'Restore' : 'Archive', ariaLabel: `${item.archived ? 'Restore' : 'Archive'} ${item.label}` })
+    move.onclick = () => changeResume(move, () => item.archived ? fcall(path, 'PATCH', { archived: false }) : fcall(path, 'DELETE'))
+    card.append(el('strong', { textContent: item.label }), el('div', { className: 'meta', textContent: status }),
+      el('div', { className: 'row' }, ...(item.available ? [el('a', { href: `${path}/file`, textContent: 'Download attachment' })] : []),
+        ...(item.sourceFilename ? [el('a', { href: `${path}/source`, textContent: 'Download Markdown source' })] : []), move))
+    if (!item.archived) card.append(el('details', {}, el('summary', { textContent: `Edit ${item.label}` }), resumeForm(item)))
+    return card
+  }
+  const filter = el('select', { ariaLabel: 'Filter résumés by source file type' }, el('option', { value: '', textContent: 'All file types' }),
+    ...types.map((type) => el('option', { value: type, textContent: type })))
+  filter.value = resumeTypeFilter
+  filter.onchange = () => { resumeTypeFilter = filter.value; renderResumeLibrary(); $('resume-library-content').querySelector('select').focus() }
+  content.replaceChildren(filter, ...active.map(row), el('h4', { textContent: 'Add a résumé' }), resumeForm())
+  if (archived.length) content.append(el('details', {}, el('summary', { textContent: 'Archived résumés' }), ...archived.map(row)))
+}
+
+$('f-resumes').onclick = fact(async () => {
+  resumeOptions = await fcall(resumeEndpoint)
+  resumeTypeFilter = ''
+  $('resume-library-status').textContent = ''
+  renderResumeLibrary()
+  $('resume-library').showModal()
+})
+$('resume-library-close').onclick = () => $('resume-library').close()
+function funnelLocation(job) {
+  // RealResume groups remote roles separately and labels absent locations as unknown.
+  const posting = job.posting ?? job.discovery
+  const location = [job.location, posting?.location].map((value) => value?.trim()).find((value) => value && value.toLowerCase() !== 'unknown')
+  const mode = posting?.remotePolicy ?? ''
+  if (/^(?:remote|fully remote|remote[- ]first)$/i.test(mode) || /^(?:fully )?remote\b/i.test(location ?? '')) return 'Remote'
+  return location || 'Location unknown'
+}
+
+const jobToolsId = new URLSearchParams(location.search).get('jobTools')
+const jobsInLocation = () => funnel.jobs.filter((job) => (!jobToolsId || job.id === jobToolsId) &&
+  (!locationFilter || funnelLocation(job) === locationFilter))
 const shownJobs = () => {
   const q = $('f-search').value.trim().toLowerCase()
-  return funnel.jobs.filter((j) => (!stageFilter || j.stage === stageFilter) &&
-    (!q || [j.company, j.title, j.url, j.notes, j.location].some((v) => (v || '').toLowerCase().includes(q))))
+  return jobsInLocation().filter((j) => (!stageFilter || j.stage === stageFilter) &&
+    (!q || [j.company, j.title, j.url, j.notes, funnelLocation(j)].some((v) => (v || '').toLowerCase().includes(q))))
 }
 const LINK_LABEL = { valid: 'Link valid', closed: 'Posting closed', broken: 'Link broken', sign_in: 'Sign-in required', unverified: 'Unverified (may be temporary)' }
 
 function renderFunnel() {
   const active = document.activeElement
   if (active && $('f-body').contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName) && mode === 'list') return
-  const counts = stageCounts()
+  const locationSelect = $('f-location')
+  const locations = [...new Set(funnel.jobs.map(funnelLocation))].sort((a, b) => a.localeCompare(b))
+  if (!locations.includes(locationFilter)) locationFilter = ''
+  locationSelect.replaceChildren(el('option', { value: '', textContent: 'All locations' }),
+    ...locations.map((location) => el('option', { value: location, textContent: location })))
+  locationSelect.value = locationFilter
+  const localJobs = jobsInLocation()
+  const counts = Object.fromEntries(funnel.stages.map((s) => [s, localJobs.filter((j) => j.stage === s).length]))
   const stages = $('f-stages'); stages.replaceChildren()
-  const all = el('button', { textContent: `All ${funnel.jobs.length}`, ariaPressed: String(!stageFilter) })
+  const all = el('button', { textContent: `All ${localJobs.length}`, ariaPressed: String(!stageFilter) })
   all.setAttribute('aria-pressed', String(!stageFilter)); all.onclick = () => { stageFilter = null; renderFunnel() }
   stages.append(all)
   for (const s of funnel.stages) {
@@ -511,7 +1007,7 @@ function renderFunnel() {
   const n = picked.size
   $('f-selected').textContent = `${n} selected` + (n > funnel.maxRun ? ` (max ${funnel.maxRun} per run)` : '')
   $('f-all').checked = shown.length > 0 && shown.every((j) => picked.has(j.id))
-  const body = $('f-body'); body.replaceChildren()
+  const body = $('f-body'); body.dataset.mode = mode; body.replaceChildren()
   if (mode === 'import') return renderImport(body)
   if (mode === 'add') return renderAdd(body)
   if (mode === 'find') return renderSearch(body)
@@ -521,18 +1017,35 @@ function renderFunnel() {
 
 function renderJob(job) {
   const card = el('div', { className: 'job s-' + job.stage }); card.dataset.jobId = job.id; card.dataset.stage = job.stage
+  const expanded = open.has(job.id)
+  const needsAnswers = job.stage === 'Needs Information' && job.missing?.length
+  const showManualAnswers = job.link?.status === 'valid' && ['Needs Information', 'Ready', 'Needs Review'].includes(job.stage) && job.manualAnswers?.length
+  card.classList.toggle('job-expanded', Boolean(expanded || needsAnswers || showManualAnswers))
   const box = el('input', { type: 'checkbox', checked: picked.has(job.id), ariaLabel: 'Select job' })
   box.onchange = () => { box.checked ? picked.add(job.id) : picked.delete(job.id); renderFunnel() }
   const link = job.link ? el('span', { className: 'badge', textContent: LINK_LABEL[job.link.status] || job.link.status, title: job.link.detail || '' }) : ''
-  const toggle = el('button', { textContent: open.has(job.id) ? 'Hide' : 'Details' })
-  toggle.onclick = () => { open.has(job.id) ? open.delete(job.id) : open.add(job.id); renderFunnel() }
+  const toggle = el('button', { textContent: expanded ? 'Hide' : 'Details', ariaExpanded: String(expanded) })
+  toggle.onclick = () => { expanded ? open.delete(job.id) : open.add(job.id); renderFunnel() }
+  const title = [job.company, job.title].filter(Boolean).join(' - ') || job.url
   card.append(el('div', { className: 'head' }, box,
-    el('span', { className: 't', textContent: [job.company, job.title].filter(Boolean).join(' - ') || job.url }),
+    el('span', { className: 't', textContent: title, title }),
     link, el('span', { className: 'badge', textContent: job.stage }), toggle))
-  card.append(el('div', { className: 'meta', textContent: job.url }))
+  const location = `${funnelLocation(job)} · ${job.url}`
+  card.append(el('div', { className: 'meta job-url', textContent: location, title: location }))
   if (job.reason) card.append(el('div', { className: 'reason', textContent: job.reason }))
-  if (job.stage === 'Needs Information' && job.missing?.length) card.append(missingForm(job))
-  if (open.has(job.id)) card.append(jobDetails(job))
+  const work = job.discoveryWork
+  if (work) {
+    const statuses = { queued: 'Discovery queued', running: 'Collecting context', complete: 'Discovery complete',
+      needs_review: 'Discovery needs review', paused: 'Discovery paused' }
+    const status = work.status === 'waiting' ? `Discovery retry ${new Date(work.nextAt).toLocaleString()}` : statuses[work.status]
+    const missing = work.missing?.length ? `. Missing ${work.missing.join(', ')}.` : ''
+    if (status) card.append(el('div', { className: 'meta', textContent: `${status}${missing}` }))
+  }
+  if (showManualAnswers) {
+    card.append(listBlock('Select these answers in Chrome', job.manualAnswers.map(({ label, value }) => `${label} — ${value}`)))
+  }
+  if (needsAnswers) card.append(missingForm(job))
+  if (expanded) card.append(jobDetails(job))
   return card
 }
 
@@ -544,16 +1057,34 @@ function missingForm(job) {
       return []
     }
     const input = m.type === 'textarea' ? el('textarea', { ariaLabel: m.label, style: 'height:60px' }) : el('input', { ariaLabel: m.label })
-    const save = el('input', { type: 'checkbox', checked: true })
-    form.append(el('label', { className: 'q' }, el('span', { textContent: `Missing: ${m.label}` }), input),
-      el('label', { className: 'meta' }, save, ' Reuse this answer on other jobs'))
+    const save = m.reuseLabel ? el('input', { type: 'checkbox', checked: true }) : null
+    form.append(el('label', { className: 'q' }, el('span', { textContent: m.label }), input))
+    if (save) form.append(el('label', { className: 'meta' }, save, ` ${m.reuseLabel}`))
+    if (m.draftable) {
+      const draft = el('button', { type: 'button', textContent: 'Draft answer', ariaLabel: `Draft answer for ${m.label}` })
+      draft.onclick = fact(async () => {
+        draft.disabled = true
+        const initial = input.value
+        try {
+          const { answer } = await fcall(`/api/funnel/jobs/${job.id}/draft`, 'POST', { key: m.key })
+          if (!answer) throw new Error('The available facts were insufficient for a draft.')
+          if (input.value !== initial) throw new Error('The answer changed while the draft was running.')
+          input.value = answer
+          if (save) save.checked = false
+          input.focus()
+        } finally {
+          draft.disabled = false
+        }
+      })
+      form.append(draft)
+    }
     return [{ m, input, save }]
   })
   if (fields.length) form.append(el('button', { className: 'primary', type: 'submit', textContent: 'Save answers and recheck' }))
   form.onsubmit = (e) => {
     e.preventDefault()
     fact(async () => {
-      const answers = fields.filter((f) => f.input.value.trim()).map((f) => ({ key: f.m.key, value: f.input.value, save: f.save.checked }))
+      const answers = fields.filter((f) => f.input.value.trim()).map((f) => ({ key: f.m.key, value: f.input.value, save: Boolean(f.save?.checked) }))
       if (!answers.length) throw new Error('Type an answer first.')
       await fcall(`/api/funnel/jobs/${job.id}/answers`, 'POST', { answers }); await loadFunnel()
     })()
@@ -566,29 +1097,65 @@ function listBlock(title, items) {
   return el('div', {}, el('strong', { textContent: title }), known ? el('ul', {}, ...items.map((i) => el('li', { textContent: i }))) : el('div', { className: 'meta', textContent: 'unknown' }))
 }
 
+function prospectCompanyEditor(job) {
+  const area = el('textarea', { ariaLabel: 'ProspectAI company JSON' })
+  const file = el('input', { type: 'file', accept: '.json,application/json', ariaLabel: 'ProspectAI company JSON file' })
+  const path = `/api/funnel/jobs/${job.id}/prospect`
+  const save = el('button', { type: 'button', textContent: 'Import company record' })
+  file.onchange = fact(async () => {
+    if (!file.files.length) return
+    if (file.files[0].size > 256 * 1024) throw new Error('Choose a company JSON file up to 256 KiB.')
+    area.value = await file.files[0].text()
+  })
+  save.onclick = fact(async () => {
+    let record
+    try { record = JSON.parse(area.value.replace(/^\uFEFF/, '')) } catch { throw new Error('Paste or select a valid ProspectAI company JSON record.') }
+    await fcall(path, 'POST', record)
+    await loadFunnel()
+    setMsg('Company context imported.')
+  })
+  const panel = el('details', { open: Boolean(job.prospectCompany), ariaLabel: 'ProspectAI company context' }, el('summary', { textContent: 'ProspectAI company context' }))
+  if (job.prospectCompany) {
+    const remove = el('button', { type: 'button', textContent: 'Remove company context' })
+    remove.onclick = fact(async () => { await fcall(path, 'DELETE'); await loadFunnel() })
+    panel.append(el('p', { textContent: `${job.prospectCompany.name}${job.prospectCompany.domain ? ` · ${job.prospectCompany.domain}` : ''}` }), remove)
+  }
+  panel.append(file, area, save)
+  return panel
+}
+
 function jobDetails(job) {
   const d = job.discovery, wrap = el('div', { className: 'job' })
   const fields = {}
   const busy = ['Queued', 'In Progress'].includes(job.stage)
-  const grid = el('div', { style: 'display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))' })
+  const discoveryPaused = job.discoveryWork?.status === 'paused'
+  const canReview = !busy && job.stage !== 'Submitted' && !job.attempted
+  const discoveryRunning = job.discoveryWork?.status === 'running'
+  const needsChrome = job.link?.status === 'sign_in' || job.link?.accessRestricted
+  const coolingDown = job.discoveryWork?.status === 'waiting' && job.discoveryWork.nextAt > Date.now()
+  const grid = el('div', { className: 'job-edit-grid' })
   for (const [k, label] of [['url', 'URL'], ['company', 'Company'], ['title', 'Title'], ['location', 'Location'], ['notes', 'Notes']]) {
     fields[k] = el('input', { className: 'edit', value: job[k] || '', ariaLabel: label, placeholder: label })
     grid.append(el('label', { className: 'q' }, el('span', { textContent: label }), fields[k]))
   }
   let resume = null
-  if (resumeOptions.length || job.resumeId) {
+  const selectableResumes = resumeOptions.filter((option) => !option.archived || option.id === job.resumeId)
+  if (selectableResumes.length || job.resumeId) {
     resume = el('select', { ariaLabel: 'Resume', disabled: busy || job.stage === 'Submitted' || job.attempted })
-    resume.append(el('option', { value: '', textContent: 'Default profile resume' }))
-    const matches = resumeOptions.filter((option) => option.titleKeywords.some((word) => (job.title || '').toLowerCase().includes(word.toLowerCase())))
-    for (const option of resumeOptions) {
-      const suffix = !option.available ? ' (file missing)' : matches.length === 1 && matches[0].id === option.id ? ' (suggested)' : ''
+    const defaultResume = selectableResumes.find((item) => item.isDefault)
+    resume.append(el('option', { value: '', textContent: defaultResume ? `Default: ${defaultResume.label}` : 'Default profile résumé' }))
+    const matches = selectableResumes.filter((option) => !option.archived && option.titleKeywords.some((word) => (job.title || '').toLowerCase().includes(word.toLowerCase())))
+    for (const option of selectableResumes) {
+      const suffix = !option.available ? ' (file missing)' : option.archived ? ' (archived)' : matches.length === 1 && matches[0].id === option.id ? ' (suggested)' : ''
       resume.append(el('option', { value: option.id, textContent: option.label + suffix }))
     }
-    if (job.resumeId && !resumeOptions.some((option) => option.id === job.resumeId)) {
+    if (job.resumeId && !selectableResumes.some((option) => option.id === job.resumeId)) {
       resume.append(el('option', { value: job.resumeId, textContent: 'Previously selected resume is missing from profile', disabled: true }))
     }
     resume.value = job.resumeId || ''
-    grid.append(el('label', { className: 'q' }, el('span', { textContent: 'Resume (suggestions are not selected automatically)' }), resume))
+    const savedResume = job.resumeId ? selectableResumes.find((item) => item.id === job.resumeId) : defaultResume
+    grid.append(el('label', { className: 'q' }, el('span', { textContent: 'Résumé for attachment and answer drafts' }), resume))
+    if (savedResume?.available) grid.append(el('a', { href: `${resumeEndpoint}/${savedResume.id}/file`, textContent: `Download saved attachment: ${savedResume.filename}` }))
   }
   const save = el('button', { textContent: 'Save changes' })
   save.onclick = fact(async () => {
@@ -598,8 +1165,33 @@ function jobDetails(job) {
   })
   const buttons = el('div', { className: 'row' }, save)
   const add = (label, fn, props = {}) => { const b = el('button', { textContent: label, ...props }); b.onclick = fact(fn); buttons.append(b) }
-  add('Rerun validation + discovery', () => fcall(`/api/funnel/jobs/${job.id}/review`, 'POST'), { disabled: busy })
+  const context = el('pre', { hidden: true, ariaLabel: 'Generation context', style: 'white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto' })
+  add('View generation context', async () => {
+    const result = await fcall(`/api/funnel/jobs/${job.id}/context`)
+    context.textContent = JSON.stringify(result, null, 2)
+    context.hidden = false
+  })
+  if (job.connection) buttons.append(el('a', { href: `/api/funnel/jobs/${job.id}/connection`, target: '_blank',
+    rel: 'noopener noreferrer', textContent: 'Connection report (JSON)' }))
+  add('Rerun validation + discovery', () => fcall(`/api/funnel/jobs/${job.id}/review`, 'POST'), { disabled: !canReview || discoveryPaused || discoveryRunning || needsChrome || coolingDown })
+  if (canReview) {
+    const action = discoveryPaused ? 'resume' : 'pause'
+    add(discoveryPaused ? 'Resume discovery' : 'Pause discovery', async () => {
+      await fcall(`/api/funnel/jobs/${job.id}/intervention`, 'POST', { action })
+      await loadFunnel()
+    })
+  }
   add('Open Chrome review tab', () => fcall(`/api/funnel/jobs/${job.id}/focus`, 'POST'))
+  if (canReview && job.link?.status === 'sign_in') add('Open manual login', async () => {
+    const task = await fcall(`/api/funnel/jobs/${job.id}/login`, 'POST')
+    $('funnel').close()
+    selectTask(task)
+  })
+  if (canReview) add('Continue in review tab', async () => {
+    await fcall(`/api/funnel/jobs/${job.id}/continue-review`, 'POST')
+    await loadFunnel()
+  }, { disabled: discoveryRunning })
+  if (job.taskId) add('Open application task tab', () => fcall(`/api/tasks/${job.taskId}/focus`, 'POST'))
   add('Recheck readiness', async () => { await fcall(`/api/funnel/jobs/${job.id}/recheck`, 'POST'); await loadFunnel() }, { disabled: busy })
   if (busy) add('Stop', () => fcall(`/api/funnel/jobs/${job.id}/stop`, 'POST'))
   if (job.stage === 'Failed') add('Retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id] }))
@@ -607,8 +1199,44 @@ function jobDetails(job) {
     add('Mark submitted', async () => { await fcall(`/api/funnel/jobs/${job.id}/resolve`, 'POST', { outcome: 'submitted' }); await loadFunnel() })
     add('Confirmed NOT submitted, retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id], confirmNotSubmitted: true }))
   }
-  add('Delete', async () => { await fcall(`/api/funnel/jobs/${job.id}`, 'DELETE'); await loadFunnel() }, { className: 'danger', disabled: busy })
-  wrap.append(grid, buttons)
+  add('Delete job', async () => {
+    if (confirm(`Delete ${job.title || job.url} and its saved login?`)) { await fcall(`/api/funnel/jobs/${job.id}`, 'DELETE'); await loadFunnel() }
+  }, { className: 'danger', disabled: busy })
+  wrap.append(grid, buttons, context, prospectCompanyEditor(job))
+  if (canReview && needsChrome) wrap.append(el('div', { className: 'meta', textContent: job.link.status === 'sign_in'
+    ? 'Open the Chrome review tab. Use Apply Manually if offered, sign in or create an account, and return to the application. Then choose Continue in review tab.'
+    : 'Check this posting in its Chrome review tab. Choose Continue in review tab once the posting or application is visible.' }))
+  if (discoveryPaused) {
+    const note = el('textarea', { ariaLabel: 'Discovery correction note', placeholder: 'Describe what stopped the check or what you corrected.', style: 'height:64px', maxLength: 1000 })
+    const postingUrl = el('input', { type: 'url', ariaLabel: 'Corrected posting URL', value: job.discoveryOverride ?? '', placeholder: 'https://employer.example/careers/job' })
+    const saveCorrection = el('button', { type: 'submit', textContent: 'Save discovery correction' })
+    const correction = el('form', { className: 'job' },
+      el('label', { className: 'q' }, 'Manual correction', note),
+      el('label', { className: 'q' }, 'Corrected posting URL (optional)', postingUrl),
+      el('div', { className: 'row' }, saveCorrection))
+    correction.onsubmit = (event) => {
+      event.preventDefault()
+      fact(async () => {
+        await fcall(`/api/funnel/jobs/${job.id}/intervention`, 'POST', { action: 'record', note: note.value, postingUrl: postingUrl.value })
+        note.blur()
+        postingUrl.blur()
+        await loadFunnel()
+      })()
+    }
+    wrap.append(correction)
+  }
+  if (job.discoveryOverride) wrap.append(el('div', { className: 'meta', textContent: `Discovery uses ${job.discoveryOverride}` }))
+  if (job.discoveryHistory?.length) {
+    const history = el('details', {}, el('summary', { textContent: 'Discovery history' }), el('ul', {},
+      ...[...job.discoveryHistory].reverse().map(({ detail, at }) => el('li', { textContent: `${new Date(at).toLocaleString()} · ${detail}` }))))
+    wrap.append(history)
+  }
+  if (job.connection?.lookup?.candidates?.length) {
+    wrap.append(el('div', {}, el('strong', { textContent: 'Alternate posting links' }), el('ul', {},
+      ...job.connection.lookup.candidates.map((candidate) => el('li', {}, el('a', { href: candidate.url, target: '_blank',
+        rel: 'noopener noreferrer', textContent: candidate.title || candidate.url }),
+      candidate.url === job.connection.verifiedAlternate ? ' · Live form checked' : ' · Review before using')))))
+  }
   if (d) {
     wrap.append(el('div', { className: 'meta', textContent: `Remote policy: ${d.remotePolicy || 'unknown'} | Source: ${d.sourceUrl || job.url} | Checked: ${d.checkedAt ? new Date(d.checkedAt).toLocaleString() : 'unknown'}` }),
       ...(d.provider && d.applicationUrl ? [el('a', { textContent: `Open ${d.provider} application`, href: d.applicationUrl, target: '_blank', rel: 'noopener noreferrer' })] : []),
@@ -739,10 +1367,31 @@ function renderImport(body) {
   body.append(go)
 }
 
-$('open-funnel').onclick = fact(async () => { mode = 'list'; await loadFunnel(); $('funnel').showModal() })
+if (jobToolsId) fact(async () => {
+  mode = 'list'
+  open.add(jobToolsId)
+  await loadFunnel()
+  $('funnel').showModal()
+  $('f-close').onclick = () => { location.assign('/#/job/' + encodeURIComponent(jobToolsId)) }
+})()
 $('f-close').onclick = () => $('funnel').close()
 $('f-add').onclick = () => { mode = 'add'; renderFunnel() }
 $('f-import').onclick = () => { mode = 'import'; renderFunnel() }
+$('f-kedster').onclick = fact(async () => {
+  const button = $('f-kedster')
+  button.disabled = true
+  try {
+    const { imported, skipped } = await fcall('/api/funnel/import-kedster', 'POST')
+    mode = 'list'
+    stageFilter = 'Imported'
+    locationFilter = ''
+    $('f-search').value = ''
+    await loadFunnel()
+    setMsg(`Imported ${imported} from Kedster. Skipped ${skipped}.`)
+  } finally {
+    button.disabled = false
+  }
+})
 $('f-find').onclick = fact(async () => {
   searchInput = await fcall('/api/job-search/preferences')
   searchResults = null
@@ -750,18 +1399,21 @@ $('f-find').onclick = fact(async () => {
   renderFunnel()
 })
 $('f-search').oninput = renderFunnel
+$('f-location').onchange = (event) => { locationFilter = event.target.value; renderFunnel() }
 $('f-all').onchange = (e) => { for (const j of shownJobs()) e.target.checked ? picked.add(j.id) : picked.delete(j.id); renderFunnel() }
-const bulk = (path, extra = {}) => fact(async () => {
-  if (!picked.size) throw new Error('Select at least one job.')
-  await fcall(path, 'POST', { ids: [...picked], ...extra }); await loadFunnel()
-})
 $('f-run').onclick = fact(async () => {
   if (!picked.size) throw new Error('Select at least one Ready job.')
   if (picked.size > funnel.maxRun) throw new Error(`You can queue up to ${funnel.maxRun} jobs per run; ${picked.size} are selected.`)
   if (!confirm(`Queue ${picked.size} job(s)? The workstation prepares them one at a time for you to submit in Chrome.`)) return
   await fcall('/api/funnel/run', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
 })
-$('f-review').onclick = bulk('/api/funnel/review')
+$('f-review').onclick = fact(async () => {
+  if (!picked.size) throw new Error('Select at least one job.')
+  const ids = [...picked]
+  const { count } = await fcall('/api/funnel/review', 'POST', { ids })
+  await loadFunnel()
+  setMsg(`${count} queued for validation. ${ids.length - count} left as they were.`)
+})
 $('f-retry').onclick = fact(async () => {
   if (!picked.size) throw new Error('Select at least one job.')
   await fcall('/api/funnel/retry', 'POST', { ids: [...picked] }); picked.clear(); await loadFunnel()
@@ -775,8 +1427,9 @@ $('f-delete').onclick = fact(async () => {
 async function init() {
   const state = await api('/api/state')
   tasks = state.tasks; logs = state.logs; runner = state.runner
+  renderSearchSession(state.searchSession)
   if (state.frame) showFrame(state.frame)
-  renderTasks(); renderPanel(); renderRunner()
+  renderTasks(); renderPanel(); renderRunner(); renderReviewCarousel()
   const events = new EventSource('/api/events')
   events.addEventListener('job', (e) => {
     const job = JSON.parse(e.data)
@@ -788,16 +1441,20 @@ async function init() {
   events.addEventListener('task', (e) => {
     const task = JSON.parse(e.data)
     masterResults.delete(task.id)
-    if (task.removed) tasks = tasks.filter((t) => t.id !== task.id)
+    if (task.removed) {
+      tasks = tasks.filter((t) => t.id !== task.id)
+      if (selected === task.id) selected = null
+    }
     else { const i = tasks.findIndex((t) => t.id === task.id); if (i < 0) tasks.push(task); else tasks[i] = task }
-    renderTasks(); if (view === 'task' || view === 'master') renderPanel()
+    renderTasks(); renderRunner(); renderReviewCarousel(); if (view === 'task' || view === 'master') renderPanel()
   })
   events.addEventListener('state', (e) => {
     runner = JSON.parse(e.data)
     masterResults.clear()
-    renderRunner()
+    renderRunner(); renderReviewCarousel()
     if (view === 'master') renderPanel()
   })
+  events.addEventListener('search-session', (event) => renderSearchSession(JSON.parse(event.data)))
   events.addEventListener('log', (e) => addLog(JSON.parse(e.data)))
   events.addEventListener('frame', (e) => showFrame(JSON.parse(e.data)))
 }

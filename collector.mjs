@@ -82,18 +82,18 @@ function nextResultsPage(anchors, currentUrl, start) {
  * collect job links, follow each to find the real application URL.
  * Returns [{url, title, company, notes}] ready for Funnel.importJobs.
  */
-export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress = () => {} } = {}) {
+export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress = () => {}, canContinue = () => true } = {}) {
   assertHttpUrl(startUrl)
   const start = new URL(startUrl)
   const limit = Math.min(Math.max(Number(maxJobs) || 25, 1), 5000)
   const browser = await (launch ?? connectChrome)()
   let page
   try {
-    page = await browser.newPage()
+    page = await browser.newPage({ background: true })
     const results = new Map()
     const visited = new Set()
     let listing = start.href
-    while (listing && !visited.has(listing) && results.size < limit) {
+    while (canContinue() && listing && !visited.has(listing) && results.size < limit) {
       visited.add(listing)
       await page.goto(listing, { waitUntil: 'networkidle2', timeout: 45000 })
       if (start.hostname === 'my.greenhouse.io' && new URL(page.url()).pathname !== start.pathname) {
@@ -101,14 +101,14 @@ export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress =
       }
       let anchors
       let idle = 0
-      while (idle < 3 && results.size < limit) {
+      while (canContinue() && idle < 3 && results.size < limit) {
         anchors = await readAnchors(page)
         const before = results.size
         for (const job of jobLinks(anchors, page.url())) {
           if (!results.has(job.url)) results.set(job.url, job)
         }
         idle = before === results.size ? idle + 1 : 0
-        if (idle < 3 && results.size < limit) {
+        if (canContinue() && idle < 3 && results.size < limit) {
           await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight))
           await new Promise((done) => setTimeout(done, 500))
         }
@@ -119,6 +119,7 @@ export async function collectJobs(startUrl, { maxJobs = 25, launch, onProgress =
     onProgress(`Found ${found.length} job link(s).`)
     const jobs = []
     for (const job of found) {
+      if (!canContinue()) break
       try {
         await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 30000 })
         const title = clean(await page.evaluate(() => document.querySelector('h1')?.innerText || document.title))

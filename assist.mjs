@@ -2,8 +2,9 @@ import { access } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
 import { inspectPage } from './page-inventory.mjs'
-import { controlPath, typeText } from './browser-fields.mjs'
+import { controlPath, mayAutofill, selectDropdownAnswer, typeText } from './browser-fields.mjs'
 import { applicationEntry } from './application-entry.mjs'
+import { standardProfileKey } from './discovery.mjs'
 
 const aliases = {
   firstName: /^(first name|given name|given-name|first_name|firstname)$/,
@@ -12,21 +13,17 @@ const aliases = {
   phone: /^(phone|phone number|telephone|tel|mobile|mobile number)$/,
   resume: /^(resume|résumé|resume\/cv|cv|curriculum vitae)$/
 }
+const locationKeys = ['city', 'state', 'country', 'postalCode', 'location']
 
 function fieldInfo(input) {
   if (input.disabled || input.readOnly || input.value) return null
-  const type = input.type.toLowerCase()
-  if (!['text', 'email', 'tel', 'file'].includes(type)) return null
-  return {
-    type,
-    labels: [
-      ...Array.from(input.labels ?? [], (label) => label.textContent),
-      input.getAttribute('aria-label'),
-      input.getAttribute('autocomplete'),
-      input.getAttribute('name'),
-      input.id
-    ].filter(Boolean)
-  }
+  const type = input.matches('select:not([multiple])') ? 'select' : input.matches('[role="combobox"]') ? 'combobox' : input.type?.toLowerCase()
+  if (!['text', 'email', 'tel', 'file', 'select', 'combobox'].includes(type) || input.closest('header,nav,footer,[role="search"]')) return null
+  const labels = [input.getAttribute('aria-label'), ...Array.from(input.labels ?? [], (label) => label.textContent),
+    ...(input.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
+      .map((id) => input.getRootNode().getElementById?.(id)?.textContent)].filter((label) => label?.trim())
+  return { type, labels: labels.length ? labels : [input.getAttribute('placeholder'), input.getAttribute('autocomplete'),
+    input.getAttribute('name'), input.id].filter(Boolean) }
 }
 
 export async function planFields(fields, pageContext = null) {
@@ -55,7 +52,7 @@ export async function planFields(fields, pageContext = null) {
                 type: 'object',
                 properties: {
                   index: { type: 'integer' },
-                  key: { type: 'string', enum: Object.keys(aliases) }
+                  key: { type: 'string', enum: [...Object.keys(aliases), ...locationKeys] }
                 },
                 required: ['index', 'key'],
                 additionalProperties: false
@@ -84,17 +81,22 @@ export async function applicationLink(page, origin) {
 
 export async function assistFill(page, profile, profilePath, planner = planFields, onNavigate = () => {}, allowNavigation = true, capture = async () => ({ currentPage: await inspectPage(page), earlierPages: [] }), onField = () => {}, waitForField = async () => {}, resolveMappings) {
   const origin = new URL(page.url()).origin
-  const elements = await page.$$('pierce/input')
+  const elements = await page.$$('pierce/input, select:not([multiple]), [role="combobox"]')
   try {
     const candidates = []
     for (const element of elements) {
-      if (!await element.isVisible()) continue
+      if (!await mayAutofill(element)) continue
       const info = await element.evaluate(fieldInfo)
       if (!info || sensitiveCategory(info.labels.join(' '))) continue
       const hints = Object.entries(aliases)
         .filter(([key, pattern]) => (key === 'resume') === (info.type === 'file') &&
-          info.labels.some((label) => pattern.test(label.trim().toLowerCase().replace(/\s+/g, ' '))))
+          info.labels.some((label) => pattern.test(label.trim().toLowerCase().replace(/\s+/g, ' ')
+            .replace(/\s*\(required\)$/, '').replace(/\s*\*$/, ''))))
         .map(([key]) => key)
+      if (info.type !== 'file') for (const label of info.labels) {
+        const key = standardProfileKey({ label })
+        if (locationKeys.includes(key) && !hints.includes(key)) hints.push(key)
+      }
       if (hints.length) candidates.push({ element, info, type: info.type, hints })
     }
     if (!candidates.length) {
@@ -143,7 +145,7 @@ export async function assistFill(page, profile, profilePath, planner = planField
         continue
       }
       const signal = await waitForField()
-      if (new URL(page.url()).origin !== origin || !await element.isVisible() ||
+      if (new URL(page.url()).origin !== origin || !await mayAutofill(element) ||
           JSON.stringify(await element.evaluate(fieldInfo)) !== JSON.stringify(info)) {
         throw new Error('The application changed during AI-assisted filling; review it manually.')
       }
@@ -152,6 +154,10 @@ export async function assistFill(page, profile, profilePath, planner = planField
         await access(path)
         await element.uploadFile(path)
         await onField('Attached file', mapping.key, { path, profileKey: mapping.key })
+      } else if (['select', 'combobox'].includes(type)) {
+        const selected = await selectDropdownAnswer(page, element, type, mapping.key, value, profile.values?.location, signal)
+        onField(selected ? 'Selected and verified option' : 'Option needs manual review', mapping.key)
+        if (!selected) pending.push(`Choose or verify a dropdown option for ${info.labels[0] ?? mapping.key}`)
       } else {
         const populated = await typeText(page, element, value, signal)
         onField(populated ? 'Typed and verified field' : 'Field did not retain typed value', mapping.key)

@@ -1,119 +1,144 @@
-# Workstation acceptance checklist
+# Workstation — open work and acceptance
 
-| Requirement | Before | Current implementation |
+**Current gate.** Nothing below is a release until G1–G3 close. They are ordered; do not start G2 before G1.
+
+| # | Gate | Why it blocks |
 | --- | --- | --- |
-| Browser connection | FAIL. `Runner.#ensureBrowser` used a Puppeteer launcher, and the collector, discovery, and CLI could launch separate browsers. | [x] `chrome.mjs:connectChrome` attaches to the running Chrome at `http://localhost:9222`. The project launcher uses port 9222 and `data/chrome-cdp`. A failed connection points to the launcher. Shutdown disconnects. |
-| Human control | PARTIAL. `Runner.#approveThenSubmit` waited for approval and then clicked Submit. Verification and stalled email codes had no dedicated handoff. | [x] `Runner.#prepareForManualSubmission` leaves the prepared tab open and tracks the operator's submission confirmation. Verification, sign-in, CAPTCHA, and mouse activity hand off the current tab. Other jobs can advance. Continue resumes the same tab after verification, and late email verification raises an alert. |
-| Pacing | PARTIAL. `Runner.#loop` serialized jobs, with neither a field delay nor a rolling hourly limit. | [x] `Runner.#loop`, `ApplicationPacer.claim`, and `fieldPacer` enforce one preparation at a time, a configurable field interval, and a persistent rolling hourly limit (5 by default). A handoff resumes in its original slot. |
+| G1 | Unify tab claims across workstation (CDP target IDs) and extension (Chrome tab IDs) against one store-side key. | Until one tab has one key, "one writer per tab" is unenforceable and both clients will type into the same field. Contract tests currently pass without testing this invariant. |
+| G2 | Verify one real employer flow end to end: sign in, verification, submit, confirmation. | Local fixtures use a fake employer over a real CDP connection. The pacing, handoff, and late-email paths have never met a real form. |
+| G3 | Verify an unrecognized employer confirmation: confirm in Chrome, then mark the funnel job submitted manually. | Manual confirmation is the fallback for the whole submission path and is untested on a live site. |
 
-## Site-specific checks
+Statuses, used everywhere below: **SHIPPED** (merged, dated, evidence linked) · **OPEN** (this week, not merged) · **NEXT** (committed after day 5) · **LATER** · **STUB** (reserved field only) · **CUT**.
 
-- [x] Started the dedicated Chrome, attached at port 9222, disconnected, and verified that the launcher finds the still-running browser.
-- [x] Passed all 46 automated tests after adding CDP traces and drift mapping, including the rolling limit, mouse handoff, late email alert, and manual submission confirmation.
-- [ ] Verify on the real employer flow when the operator is ready to sign in, handle verification, and submit. Local fixture tests use a fake employer and a real Chrome CDP connection.
-- [ ] For an employer confirmation the workstation cannot recognize, verify it in Chrome and mark the funnel job submitted manually.
-  - Regression coverage verifies that manual confirmation updates the linked task and prevents it from being queued again.
+---
 
-## Changes — 2026-12-05
+## Acceptance record
 
-- `chrome.mjs` attaches over CDP, reports connection failures, and separates disconnect from closing a test browser.
-- `launch-chrome.ps1` starts the dedicated Windows Chrome profile and checks the same loopback endpoint the Node client uses.
-- `package.json` exposes the Chrome launcher.
-- `browser-gates.mjs` recognizes visible authentication and verification screens.
-- `pacing.mjs` spaces writes and persists application start timestamps.
-- `.env.example` shows the rate, field interval, and verification alert settings.
-- `browser-fields.mjs` keeps open shadow-root lookup and keyboard-based input, and guards against newlines in single-line fields.
-- `runner.mjs` coordinates CDP, browser context, field pacing, nonblocking handoffs, mouse takeover, and manual submission tracking.
-- `tasks.mjs` persists page copies and resets interrupted actions for a fresh browser tab.
-- `server.mjs` wires the settings and exposes handoff and Chrome tab controls.
-- `public/index.html` shows handoff alerts, Continue, prepared-tab controls, saved page text, and the next eligible start time.
-- `apply.mjs` routes CLI jobs through the workstation queue and spaces configured field writes.
-- `assist.mjs` passes captured context to the field planner and honors field pacing.
-- `collector.mjs` and `discovery.mjs` collect results and rendered form context through the connected Chrome.
-- `page-inventory.mjs` captures open shadow roots and produces the task's visible text copy.
-- `funnel.mjs` carries browser captures into tasks and records preparation and submission outcomes.
-- `master.mjs` includes task captures and feedback in its advisory request.
-- `collector.test.mjs`, `demo.test.mjs`, `funnel.test.mjs`, and `tasks.test.mjs` cover collection, Chrome attachment, handoffs, pacing, retained tabs, and operator submission.
-- `README.md` documents startup, controls, and expected outcomes.
-- `TODO.md` records the audit and remaining live-site verification.
-- Nebius follow-up in `page-inventory.mjs`, `runner.mjs`, `discovery.mjs`, `public/index.html`, and `tasks.test.mjs` excludes site navigation from correction and discovery, skips old site-search corrections, and flags the required city picker for manual review.
-- Browser-first review in `runner.mjs`, `server.mjs`, `discovery.mjs`, `funnel.mjs`, and `public/index.html` uses the user's existing Chrome session, keeps one visible review tab per inspected job, stores blocked-page captures, and defers a site after HTTP 429. `funnel.test.mjs` verifies the retained tab and retry window, and `README.md` explains the new control.
-- Feedback priority in `feedback.mjs`, `master.mjs`, `runner.mjs`, `server.mjs`, `assist.mjs`, `apply.mjs`, and `public/index.html` puts applicant flags first in agent context, retains resolved flags for rechecks, and surfaces them during final review. `tasks.test.mjs` verifies the master and fill handoffs.
-- CDP recording in `recorder.mjs`, tiered resolution in `resolver.mjs`, and Trace review in `runner.mjs`, `server.mjs`, and `public/index.html` capture application events and redacted snapshots, support explicit template promotion, and send drifted mappings back to the operator. `page-inventory.mjs`, `assist.mjs`, and `browser-fields.mjs` supply field descriptors for the configured and AI-assisted paths. `.gitignore`, `README.md`, and `tasks.test.mjs` cover local trace storage, usage, and verification.
-- Store contract work in `workstation-contract.mjs`, `contract.test.mjs`, `package.json`, and `flags.json` adds the app-side tool fixtures and defaults. `funnel.mjs`, `funnel.test.mjs`, `runner.mjs`, `server.mjs`, `apply.mjs`, `assist.mjs`, and `recorder.mjs` wire dedupe, claims, notifications, file records, and traces into the basic path. `README.md` and `TODO.md` record the remaining transport and migration work. All 48 tests passed.
-- ATS routing in `application-entry.mjs`, `discovery.mjs`, `assist.mjs`, `funnel.mjs`, `server.mjs`, and `public/index.html` identifies six application URL families, keeps the employer posting and form captures, and uses the verified ATS URL for filling. `funnel.test.mjs` covers the URL rules and a cross-origin Chrome fixture. `README.md` explains the routing and operator boundary. The public [ApplyPilot workflow overview](https://github.com/Pickle-Pixel/ApplyPilot#how-stages-work) informed the site-routing approach.
+| ID | Requirement | State | Evidence | Verified |
+| --- | --- | --- | --- | --- |
+| A1 | One browser, attached over CDP at `http://localhost:9222`, profile in `data/chrome-cdp`. Connection failure names the launcher. Shutdown disconnects without closing the operator's Chrome. | SHIPPED 2026-12-05 | `chrome.mjs:connectChrome`, `launch-chrome.ps1`, `demo.test.mjs` | 2026-12-05 |
+| A2 | Human control: prepared tab stays open, operator submission is tracked. Verification, sign-in, CAPTCHA, and mouse activity hand off the tab without blocking other jobs. Continue resumes the same tab. Late email verification alerts. | SHIPPED 2026-12-05 | `runner.mjs:#prepareForManualSubmission`, `browser-gates.mjs` | 2026-12-05 |
+| A3 | Pacing: one preparation at a time, configurable field interval, persistent rolling hourly limit (5 default). Handoff resumes in its original slot. | SHIPPED 2026-12-05 | `pacing.mjs`, `runner.mjs:#loop`, `ApplicationPacer` | 2026-12-05 |
+| A4 | Attach, disconnect, and relaunch against a still-running browser. | SHIPPED 2026-12-05 | manual | 2026-12-05 |
+| A5 | 48 automated tests pass, including rolling limit, mouse handoff, late email alert, manual confirmation. | SHIPPED 2026-12-05 | `npm test` | 2026-12-05 |
+| A6 | Manual confirmation updates the linked task and prevents requeue. | SHIPPED 2026-12-05 | `tasks.test.mjs` | 2026-12-05 |
+| G1 | Claim keys unified; a second client on a claimed tab is rejected. | OPEN | — | — |
+| G2 | Live employer flow. | OPEN | — | — |
+| G3 | Live unrecognized confirmation. | OPEN | — | — |
+
+**Test accounting.** 46 was reported at one point and 48 at another with no note. Rule from here: report a per-file count plus a total, and a deleted test needs a one-line reason in the changelog. 159 contract and reservation tests were verified at KedsterMCP `8981d78`; that number is external and does not count toward this table.
+
+### Current working-tree evidence — 2026-12-07
+
+The Funnel and Drive changes run locally and were verified against fixtures. They are **OPEN** for release. The existing **SHIPPED** rows above record prior acceptance. The [Workstation spec](WORKSTATION-SPEC.md) describes the target and follows the G1 → G2 → G3 release order.
+
+| Area | Verified locally | Still open |
+| --- | --- | --- |
+| Imports and settings | CSV source labels and mapping, Kedster preview and import, persisted scheduling for Kedster, Greenhouse and board URLs, and Data & API settings. The workstation search session gates network imports. `funnel.test.mjs`, `funnel-drive.test.mjs`, `workstation-imports.test.mjs` | Other board APIs and product-wide scheduling remain on their existing roadmap. |
+| Drive and tracking | Queue then Drive, Stop with saved progress, Abort and Park, optional-field Skip, Needs Human, Blocked, Duplicate, host Held and resume, and first-write `submittedAt`. `funnel-drive.test.mjs`, `workstation-ops.test.mjs`; Chrome layout checked at 1024, 1280 and 1920 px. | `Needs Account`, shared `submitted_at` contract verification, canary-gated healing, and watchdog acceptance. Submission remains operator-controlled. |
+| G1 claim foundation | Same-job and same-tab conflicts are rejected for the basic writer. `funnel-drive.test.mjs`, `workstation-contract.mjs` | Shared job-ID lease and client-tab binding, 90-second renewal, expiry reaper to `operator_filled`, and a real second-client contract fixture. The basic writer currently has a 20-minute lease and the extension remains read-only. |
+| G2 and G3 | Fixture coverage for the application and manual confirmation paths. `tasks.test.mjs`, `funnel.test.mjs` | Both live employer checks remain OPEN, in order after G1. |
+
+**Local suite on 2026-12-07:** `demo` 2, `tasks` 35, `funnel` 32, `collector` 6, `contract` 7, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 8. **103 passed** in the serial run of the files listed by `npm test`. The prior 48-test acceptance count remains historical.
+
+---
+
+## Open defects
+
+| ID | Defect | Owner file |
+| --- | --- | --- |
+| D1 | Nebius city picker is flagged for manual review. The prepared answer is a plain-text location while the widget is a picker, so the field is not actually ready. Also worth confirming the location is right for a role listed as Remote. | `page-inventory.mjs`, `runner.mjs` |
+| D2 | Dedupe is URL-only. Cross-board dedupe by company + title is NEXT, so the same job from LinkedIn and the company site creates two records today. | `funnel.mjs` |
+| D3 | Canonicalization ownership is contradictory: the store owns `job.canonicalize`, but the funnel is described as owning the canonical URL guard. Resolution below. | `funnel.mjs` |
+| D4 | Two different things are called a claim: tab claims (`claim.acquire`) and pacing slots (`ApplicationPacer.claim`). Rename pacing to `pacing.reserve` / `pacing.release`. | `pacing.mjs` |
+
+---
+
+## Contract v1 — corrections
+
+**Ownership, resolved.** The store owns canonicalization and dedupe. The funnel calls `job.canonicalize`, then `job.create` with the result; it holds no guard of its own. One code path, one place to fix a bug.
+
+Tools, additive only, envelope carries `v: 1` and `schema: 1`:
+
+```text
+job.create  job.get  job.list  job.update  job.canonicalize  job.state
+file.put  file.get  file.list
+trace.open  trace.append  trace.close  trace.get
+claim.acquire  claim.renew  claim.release
+answer.get  answer.put
+notify  flag.get
+```
+
+Added: `job.list` (the board cannot enumerate without it), `job.update` (nothing wrote field-level edits), `trace.get` (replay was unreachable), `answer.put` (the answer bank was read-only), `claim.renew`.
+
+**Current contract coverage.** These five additions are requirements. `workstation-contract.mjs` still needs their handlers. The existing workstation HTTP routes for listing and editing jobs provide UI functionality while shared contract coverage remains open.
+
+Rules:
+
+- One writer per tab. `claim.acquire` arbitrates. A claim carries a 90-second TTL and must be renewed; a reaper releases expired claims and marks the job `operator_filled` for review, because an expired claim means a crash mid-fill.
+- The claim key is the job ID, not a tab ID. Tab IDs differ per client; the job is the stable identity. Both clients resolve the key to their own tab handle.
+- Dedupe lives only in `job.create`. Nothing else checks.
+- `file.get` resolves reuse pointers server-side.
+- Every record carries `schema: 1`. Traces redact before `trace.append`; the redaction set is the answer bank keys flagged `secret`, and a contract test asserts a known secret is absent from a written trace.
+- Flags in `flags.json`, all false, read at runtime, one gate per call site. A flagged module may be imported but must not run. Log every flag read with its resolved value.
+- The basic app writes every record shape even when it cannot use it, including traces it cannot replay.
+- The fancy app is read-only until it passes the shared contract tests, then it may claim.
+
+**Contract tests to add before G1 closes:** second client rejected on a claimed job; claim expires and is reaped; pre-submit assertion blocks a missing required field; duplicate detection beats retry; redacted trace lacks a seeded secret; `job.list` paginates and filters; a `schema: 1` record round-trips through every reserved stub field.
+
+---
+
+## Constraints the runner must satisfy
+
+These were implicit and belong in writing.
+
+- **Trusted events.** `dispatchEvent` yields `isTrusted: false` and some validators reject it. Key events go through CDP `Input.dispatchKeyEvent` / `Input.insertText`. React-style value setting (native setter + bubbled `input`) is the fallback for dumb fields only. Single-line fields strip newlines.
+- **One debugger client per tab.** Opening DevTools on a driven tab detaches the session. Detect and warn.
+- **Service worker lifetime.** MV3 workers die after ~30s idle. Run state lives in the app; the worker rehydrates from `chrome.storage.session` and heartbeats. Long waits use `chrome.alarms`, never `setTimeout`.
+- **Frames and shadow roots.** Forms live in nested and cross-origin iframes and inside shadow roots, some closed. Fields are addressed by `(framePath, shadowPath, fingerprintHash)`, never by index. Closed roots need `DOM.getFlattenedDocument` with `pierce`.
+- **Files are real paths.** `setFileInputFiles` needs a path on disk; resumes cannot be blobs in IndexedDB. Target the hidden input, not the styled button. Upload first, then re-snapshot, because several ATS parse and overwrite.
+- **Pre-submit assertion.** If any mapped required field is empty, abort before clicking submit.
+- **Duplicate detection.** Match "you already applied" strings to `Duplicate`, not `Failed`.
+- **Captcha and challenge.** Detect via `grecaptcha` / `hcaptcha` / `turnstile` globals, `data-sitekey`, and `challenge-platform`; pause; never click the box and assume success.
+- **Immutable `submitted_at`.** Set once, never edited by a later transition.
+- **API down.** Generation unavailable routes the job to `Needs Answer`, never blocks parking.
+- **Crash recovery.** Claim reaper as above; on restart, interrupted actions are reset and flagged.
+
+### State enum additions
+
+`Needs Account` · `Needs Human` · `Blocked` · `Duplicate` alongside existing `HELD` and `operator_filled`. Without these everything collapses into Failed and retryable becomes indistinguishable from terminal.
+
+---
 
 ## Parallel-track rules
 
-1. **Basic path first, always.** Fancy work never edits a file the basic path depends on without running the basic tests.
-2. **The basic app writes every record shape, even unused ones.** It records traces it can't replay, writes `claim` even when it's the only writer, and calls `notify` even when only the drawer shows it. Data has to exist for the fancy app to consume.
-3. **The fancy app earns the claim.** It passes the same contract tests before it fills a live tab. Until then it's read-only.
-4. **Version every record.** `schema: 1` on write. When the contract changes, migrate; never edit history.
-5. **Stagger the days.** The 5-day plan is the basic path. The fancy app gets its own timeline, and when they collide the basic path wins that day.
+1. **Basic path first, always.** Fancy work never edits a basic-path file without running the basic tests.
+2. **The basic app writes every record shape, even unused ones.**
+3. **The fancy app earns the claim.** Same contract tests, then live.
+4. **Version every record.** `schema: 1` on write. Migrate, never edit history.
+5. **Stagger the days.** Collision resolves to the basic path.
 
-## What to watch
+**Watch:** both apps will want `job.create` — dedupe stays in the store. The fancy app will be tempting to run live early — read-only until contract tests pass. Flags left on after debugging — log every read with its value.
 
-- **Both apps will want to own `job.create` logic.** Keep dedupe in the store, only there.
-- **The fancy app will be tempting to start live too early.** Read-only until contract tests pass is the guardrail.
-- **Flags left on after debugging.** Log every flag read with the resolved value so you can see what actually ran.
-
-## MCP contract v1
-
-```text
-Two apps, one store. Both talk only to the MCP server; neither talks to
-the other.
-
-Contract v1 is the MCP tool set below, versioned, additive only:
-job.create, job.get, job.canonicalize, job.state, file.put, file.get,
-file.list, trace.open, trace.append, trace.close, claim.acquire,
-claim.release, answer.get, notify, flag.get
-
-Rules:
-- One writer per tab. claim.acquire arbitrates, recorded in the store.
-- Basic app holds the claim by default; the fancy app only when
-  extension.fill is on for that host.
-- Duplicate checking lives only in job.create.
-- file.get resolves reuse pointers server-side.
-- Every record carries schema: 1.
-
-Flags in flags.json, all false, runtime read, one gate per call site. The
-basic path never imports a flagged module.
-
-The basic app writes all record shapes even when it cannot use them,
-including traces it cannot replay.
-
-Fancy app is read-only until it passes the shared contract tests, then it
-may claim.
-
-Build the contract tests first: one fixture per tool, run against the
-store, run by both apps.
-```
-
-### Basic app implementation
-
-- [x] App-side fixtures cover all 15 v1 tool names. Run `npm run test:contract`.
-- [x] The basic runner records tab claims, drawer notifications, attachments, and versioned traces. The funnel owns the canonical URL guard and the 180-day window.
-- [ ] Run the shared contract through Kedster MCP and the extension. Extension claims stay disabled until both clients pass.
-- [ ] Finish the record migration and any reserved shapes outside the fixture coverage. Keep existing history intact.
+---
 
 ## Feature inventory
 
-Statuses: NOW this week · NEXT after day 5 · LATER · STUB reserve the shape now so it stays buildable · CUT not worth keeping alive.
-
-The stub column is the answer to your MCP question: each future feature keeps a field or table reserved now, so the feature can land later without a migration.
+`NOW` was doing double duty for "exists" and "wanted", which is why the scope note contradicted the tables. Shipped items are now dated.
 
 ### Capture and entry
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| URL paste | NOW | — |
-| Bookmark button | NOW | `job.create.source` |
-| URL canonicalization | NOW | — |
-| Duplicate guard, 180d | NOW | `job.dedupe`, `prior_job_id` |
+| URL paste | SHIPPED | — |
+| Bookmark button | SHIPPED | `job.create.source` |
+| URL canonicalization | SHIPPED | store-owned per D3 |
+| Duplicate guard, 180d | SHIPPED | `job.dedupe`, `prior_job_id` |
 | Screenshot of posting at capture | STUB | `file.kind = posting_shot` |
-| CSV of links import | NEXT | `job.create.batch` |
+| Posting text snapshot at capture | **OPEN** | `file.kind = posting_text` |
+| CSV of links import | OPEN (implemented and fixture-tested locally) | `POST /api/funnel/import`; `job.create.batch` remains a contract proposal |
 | Email-in address | LATER | `job.create.source = email` |
-| Mobile share sheet / bookmarklet | LATER | same source enum |
+| Mobile share sheet / bookmarklet | LATER | same |
 | OCR a posting screenshot | LATER | `file.kind = posting_shot` |
 | Browser side panel instead of popup | NEXT | — |
 
@@ -121,19 +146,21 @@ The stub column is the answer to your MCP question: each future feature keeps a 
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Existing collector and discovery | NOW | — |
-| Greenhouse, Lever, Ashby board APIs | NEXT | `job.source_board` |
-| RemoteOK, WeWorkRemotely RSS | NEXT | same |
-| HN "Who is hiring" | LATER | same |
-| LinkedIn / Indeed saved searches | LATER | `job.source = linkedin` |
-| Query builder | NEXT | `search_profile` table |
-| Scheduler with per-run cap | NEXT | `run` table |
+| Collector and discovery | SHIPPED | — |
+| Resume discovery after manual sign-in | SHIPPED | job's review tab, discovery history |
 | Cross-board dedupe by company+title | NEXT | `job.fingerprint` |
+| Greenhouse board search | OPEN (implemented and fixture-tested locally) | `POST /api/job-search` |
+| Lever and Ashby direct board APIs | NEXT | `job.source_board` |
+| RemoteOK, WeWorkRemotely RSS | NEXT | same |
+| Query builder | NEXT | `search_profile` |
+| Scheduler with per-run cap | NEXT | `run` |
+| Auto-import for saved sources | OPEN (implemented and fixture-tested locally) | `workstation-imports.mjs`, `/api/funnel/import-settings` |
+| Repost and ghost-job detection | NEXT | `job.repost_count`, `job.posted_at` |
 | Job ID mapping across boards | STUB | `job.external_ids[]` |
-| Repost detection | NEXT | `job.repost_count` |
-| Ghost-job detection | NEXT | `job.repost_count`, `job.posted_at` |
 | Posting diff between reposts | LATER | `job.snapshot_hashes[]` |
 | Deadline extraction | NEXT | `job.apply_by` |
+| HN "Who is hiring" | LATER | `job.source` |
+| LinkedIn / Indeed saved searches | LATER | `job.source` |
 | Referral link detection | LATER | `job.referral_url` |
 | Company blacklist | NEXT | `company.blacklisted` |
 
@@ -143,187 +170,154 @@ The stub column is the answer to your MCP question: each future feature keeps a 
 | --- | --- | --- |
 | Score 0–100 | NEXT | `job.score`, `job.score_parts` |
 | Red-flag detection | NEXT | `job.flags[]` |
-| Triage APPLY NOW / MAYBE / SKIP | NEXT | `job.triage` |
-| Salary floor filter | NEXT | `job.salary_min/max/currency/period` |
-| Remote / hybrid / onsite parse | NEXT | `job.work_mode` |
-| Seniority normalization | NEXT | `job.seniority` |
-| Skill taxonomy mapping | LATER | `job.skills[]` |
+| Triage APPLY / MAYBE / SKIP | NEXT | `job.triage` |
+| Salary floor filter | NEXT | `job.salary_*` |
+| Work mode parse | NEXT | `job.work_mode` |
 | Visa / sponsorship filter | NEXT | `job.sponsorship` |
-| Cert requirement flags | LATER | `job.certs[]` |
-| Clearance requirement | LATER | `job.clearance` |
 | Staffing agency detection | NEXT | `job.is_agency` |
-| Multi-profile personas (IC vs manager) | LATER | `profile.variant_id` |
+| Seniority normalization | NEXT | `job.seniority` |
+| Skill taxonomy | LATER | `job.skills[]` |
+| Cert / clearance flags | LATER | `job.certs[]`, `job.clearance` |
+| Multi-profile personas | LATER | `profile.variant_id` |
 
 ### Generation
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Resume generation | NOW | — |
-| Cover letter generation | NOW | — |
-| Uncapped generation | NOW | — |
-| Resume reuse on similarity | NEXT | `file.reused_from, file.similarity` |
+| Resume generation | SHIPPED | — |
+| Cover letter generation | SHIPPED | — |
+| Uncapped generation | SHIPPED | — |
+| Posting + facts context for drafting | SHIPPED | `job.context_preview` |
+| Resume reuse on similarity | NEXT | `file.reused_from`, `file.similarity` |
 | Versioning with rollback | NEXT | `file.version` |
-| Changelog of emphasis | NEXT | `file.changelog` |
 | Truthfulness guard | NEXT | `file.facts_used[]` |
-| Tone variants | LATER | `file.tone` |
-| Length variants | LATER | `file.length` |
-| Language variants | LATER | `file.lang` |
-| Company-specific templates | LATER | `file.template_id` |
-| Plain-text resume variant | NEXT | `file.kind = resume_txt` |
+| Plain-text variant | NEXT | `file.kind = resume_txt` |
 | docx output | NEXT | `file.format` |
-| Compression to size limit | LATER | `file.bytes_after` |
 | ATS keyword coverage | NEXT | `file.ats_coverage` |
 | ATS parse check | NEXT | `file.ats_parse_ok` |
-| Gap explanation drafts | LATER | `file.narrative_type` |
-| Career-change framing | LATER | same |
-| Return-to-work framing | LATER | same |
-| A/B test resume variants | LATER | `file.variant_id, app.outcome` |
+| Model version pinned per record | **OPEN** | `file.model`, `answer.model` |
+| Changelog of emphasis | NEXT | `file.changelog` |
+| Tone / length / language variants | LATER | `file.tone`, `file.length`, `file.lang` |
+| Templates, compression, gap narrative, A/B | LATER | `file.template_id`, `file.bytes_after`, `file.narrative_type`, `file.variant_id` |
 
 ### Application execution
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| CDP fill | NOW | — |
-| Extension fill, flagged | NOW | — |
-| Resolver tier chain | NOW | `selector.tier` |
-| Claim gate | NOW | `claim table` |
-| Read-back verification | NOW | `trace.event.ok` |
-| Trace recording | NOW | — |
-| Attach resume | NOW | — |
-| Paste cover letter | NOW | — |
-| Manual takeover handoff | NOW | `job.state = operator_filled` |
+| CDP fill | SHIPPED | — |
+| Extension fill, flagged | SHIPPED (read-only until G1) | `flags.json` |
+| Resolver tier chain | SHIPPED | `selector.tier` |
+| Claim gate | SHIPPED | `claim` table |
+| Read-back verification | SHIPPED | `trace.event.ok` |
+| Trace recording, redacted | SHIPPED | — |
+| Attach resume, paste cover letter | SHIPPED | — |
+| Manual takeover handoff | SHIPPED | `job.state = operator_filled` |
+| Answer bank | SHIPPED | `answer` table |
+| No-submit gate | SHIPPED | — |
+| Fallback to CDP fill | SHIPPED | — |
+| Pre-submit required assertion | **OPEN** | `trace.event.assert` |
+| Duplicate-application detection | **OPEN** (visible already-applied notices verified in Drive fixtures) | `app.error_kind = duplicate` |
 | Trace replay | NEXT | `trace.replayable` |
-| Selector library healing | NEXT | `selector table` |
+| Selector library healing | NEXT | `selector` table |
 | Confidence scoring per field | NEXT | `selector.confidence` |
-| Answer bank | NOW | `answer table` |
 | Long-answer cache | NEXT | `answer.hash` |
-| Multi-file attach | LATER | `file.kind enum` |
-| Portfolio / writing sample / transcript | LATER | same |
-| No-submit gate | NOW | — |
+| Multi-file attach, portfolio, transcript | LATER | `file.kind` |
 
 ### Accounts and auth
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Account creation | NOW | `account table` |
-| Throwaway password | NOW | `account.password_mode` |
-| Reset reminder | NOW | `account.reset_due` |
-| IMAP code capture | NOW | `mail table` |
+| Sign-in handoff | SHIPPED | `job.state = operator_filled` |
+| Account creation (automated) | **OPEN** | `account` table |
+| Throwaway password | OPEN | `account.password_mode` |
+| Reset reminder | OPEN | `account.reset_due` |
+| IMAP code capture | OPEN | `mail` table |
 | Session persistence check | NEXT | `account.session_seen_at` |
-| Optional local vault | LATER | `account.vault_ref` |
-| Credential rotation | LATER | `account.rotated_at` |
+| Local vault, rotation | LATER | `account.vault_ref`, `account.rotated_at` |
 
 ### Communication
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Follow-up drafts day 7 / 14 / close | NEXT | `outreach table` |
-| Recruiter contact discovery | NEXT | `contact table` |
-| Referral request drafts | LATER | `contact.relationship` |
-| Warm-intro path detection | LATER | `contact.path_degree` |
+| Desktop notifications | SHIPPED | `notify.channel = desktop` |
+| Follow-up drafts day 7 / 14 / close | NEXT | `outreach` |
+| Recruiter contact discovery | NEXT | `contact` |
 | Thank-you notes | NEXT | `outreach.kind` |
 | Mail-merge CSV export | NEXT | — |
-| Telegram / Slack notify | LATER | `notify.channel` |
-| Desktop notifications | NOW | `notify.channel = desktop` |
-| Daily digest | LATER | `digest table` |
+| Referral request, warm intro | LATER | `contact.relationship`, `contact.path_degree` |
+| Telegram / Slack, digest | LATER | `notify.channel`, `digest` |
 
 ### Pipeline and tracking
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| CSV source of truth | NOW | — |
-| States incl. HELD and operator_filled | NOW | `app.state enum` |
-| Queue that never idles | NOW | — |
-| Stale warning at day 7 | NEXT | `app.next_action_due` |
-| Next action with due date | NEXT | same |
+| CSV source of truth | SHIPPED | — |
+| States incl. HELD, operator_filled | SHIPPED | `app.state` |
+| Needs Human, Blocked, Duplicate, and Drive Held | **OPEN** (implemented and fixture-tested locally) | `app.state` |
+| Needs Account | **OPEN** | `app.state` |
+| Queue that never idles | SHIPPED | — |
+| Files and versions used | SHIPPED | `app.files_used[]` |
+| Immutable `submitted_at` | **OPEN** (Funnel sets `submittedAt` once; shared contract still needs verification) | `app.submitted_at` |
+| Stale warning day 7, next action + due | NEXT | `app.next_action_due` |
 | Screenshot at submit | NEXT | `file.kind = submit_shot` |
-| Which files and versions used | NOW | `app.files_used[]` |
 | Rejection reason capture | NEXT | `app.rejection_reason` |
-| Deadline countdown | LATER | `job.apply_by` |
-| Interview countdown | LATER | `interview.at` |
-| Streak / goal tracking | LATER | `metric table` |
-| Offer comparison | LATER | `offer table` |
-| Total comp calculator | LATER | `offer.components` |
-| Export JSON backup | NEXT | — |
+| JSON export backup | NEXT | — |
+| Deadline / interview countdown | LATER | `job.apply_by`, `interview.at` |
+| Streak, offer comparison, comp calc | LATER | `metric`, `offer` |
 
-### Research and intel
+### Research, interview, offer
 
-| Feature | Status | Keeps alive via |
-| --- | --- | --- |
-| Company dossier | LATER | `company.dossier` |
-| Funding / headcount trend | LATER | `company.signals` |
-| Layoff history | LATER | `company.signals` |
-| Glassdoor summary | LATER | `company.reviews_summary` |
-| Salary benchmark from collected data | LATER | `job.salary_* already collected` |
-| Highlight-and-explain on a posting | LATER | — |
-
-### Interview
-
-| Feature | Status | Keeps alive via |
-| --- | --- | --- |
-| Per-job brief | LATER | `prep table` |
-| STAR stories from work history | LATER | `prep.star` |
-| Predicted questions | LATER | `prep.questions` |
-| Questions to ask them | LATER | `prep.ask_them` |
-| Asked-question tracking | LATER | `interview.questions_asked` |
-| Mock interview, voice | LATER | `interview.mode` |
-| Post-interview debrief | LATER | `interview.debrief` |
-
-### Offer and negotiation
-
-| Feature | Status | Keeps alive via |
-| --- | --- | --- |
-| Negotiation script | LATER | `offer.script` |
-| Comp benchmarks | LATER | `offer.comps` |
-| Deadline tracking | LATER | `offer.expires_at` |
+All LATER, unchanged: company dossier and signals, Glassdoor summary, salary benchmark, highlight-and-explain; per-job brief, STAR stories, predicted questions, questions to ask, mock voice interview, debrief; negotiation script, comps, deadline. Reserved via `company.*`, `prep.*`, `interview.*`, `offer.*`.
 
 ### Learning and corpus
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Trace corpus | NOW | — |
-| Drift detection | NOW | `trace.drift` |
+| Trace corpus | SHIPPED | — |
+| Drift detection | SHIPPED | `trace.drift` |
+| Failure taxonomy | SHIPPED | `app.error_kind` |
+| Metrics per host, 429 telemetry | NEXT | `metric` |
 | Outcome → score feedback | LATER | `app.outcome` |
-| Metrics per host | NEXT | `metric table` |
-| Failure taxonomy | NOW | `app.error_kind` |
 
 ### Data and portability
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| MCP tool contract v1 | NOW | — |
-| schema version on every record | NOW | — |
-| Filesystem storage | NOW | `storage.provider` |
-| Drive provider | NEXT | same |
-| OneDrive / S3 / fileserver | LATER | same |
-| Migration runner | NEXT | `migration table` |
-| Audit log | NEXT | `event table` |
-| MCP resources for other agents | LATER | `resource definitions` |
+| MCP contract v1 | SHIPPED | — |
+| schema version on every record | SHIPPED | — |
+| Filesystem storage | SHIPPED | `storage.provider` |
+| Local backups | **OPEN** (was NEXT; one disk holds everything incl. traces) | `backup.at` |
+| Drive provider | NEXT | `storage.provider` |
+| Migration runner | NEXT | `migration` |
+| Audit log | NEXT | `event` |
+| OneDrive / S3 / fileserver, MCP resources | LATER | `storage.provider`, `resource` |
 
 ### Operator UX
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| Drawer | NOW | — |
+| Drawer | SHIPPED | — |
+| Park this | SHIPPED | — |
+| Takeover shortcut | SHIPPED | — |
 | Popup queue | NEXT | — |
-| "Park this" button | NOW | — |
-| Takeover shortcut | NOW | — |
 | One-line status per job | NEXT | — |
-| Flag inspector showing resolved values | NEXT | — |
+| Funnel import and Data & API screens | OPEN (implemented and browser-verified locally) | `public/funnel.html` |
+| Connected Drive and Glance | OPEN (implemented and browser-verified locally) | `WORKSTATION-SPEC.md`, `public/funnel.html` |
+| Flag inspector with resolved values | NEXT | — |
 | Quiet hours | NEXT | `schedule.quiet` |
 
 ### Reliability and ops
 
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
-| HELD state and notify | NOW | — |
-| File input retry-once | NOW | — |
-| Generation never blocks parking | NOW | — |
-| Fallback to CDP fill | NOW | — |
-| Rate-limit telemetry per host | NEXT | `metric.host_429` |
+| HELD state and notify | SHIPPED | — |
+| File input retry-once | SHIPPED | — |
+| Generation never blocks parking | SHIPPED | — |
+| Contract tests | SHIPPED | — |
+| Claim TTL and reaper | **OPEN** | `claim.expires_at` |
+| Redaction test | **OPEN** | `trace.redacted_keys[]` |
 | Health endpoint | NEXT | — |
-| Backups | NEXT | — |
-| Contract tests | NOW | — |
+| Quiet-hours scheduling | NEXT | `schedule.quiet` |
 
 ### Cut
 
@@ -331,18 +325,48 @@ Multi-user, mobile app, i18n beyond one language, cloud sync, browser-native AI,
 
 ### Stub rules
 
-- Reserved fields are nullable and carry no logic until the feature lands.
+- Reserved fields are nullable, carry no logic, and are marked `reserved: true` so nobody deletes them as dead.
 - Every stub gets a contract test asserting it round-trips.
-- Stubs are declared in the schema with a reserved: true marker so nobody deletes them as dead.
-- If a stub survives 90 days unused, keep the field and drop any half-written code.
+- A stub unused for 90 days keeps its field; half-written code drops and its test with it.
 
 ### Reality check
 
-That's about 130 items. Roughly 60% will never ship. The NOW set is 38 of them and already fills your five days — so treat NEXT as the only thing you commit to after day 5, and STUB as free insurance you get by typing a field name today.
+~130 items, roughly 60% will never ship. The true NOW set is the OPEN rows plus G1–G3, and that already exceeds five days. NEXT is the only post-day-5 commitment. STUB is free insurance bought with a field name today.
 
-### Scope and implementation notes
+---
 
-- This inventory records target statuses. Implementation and acceptance are tracked in the workstation checklist.
-- The Kedster MCP extension is a separate track. Its NOW entry does not authorize live writes before the shared contract tests pass.
-- Reconcile the Accounts and auth entries with the basic app’s manual sign-in and verification boundary before implementing them.
-- The current basic app keeps its existing store until the shared store contract and migration path are verified.
+## Decisions needed
+
+1. **Global serialization.** The current spec and runner allow one preparation at a time across all hosts. The default is five starts per hour and this workstation is configured for ten. A per-host cap or parallel sessions remain a future throughput decision.
+2. **Nebius picker.** Fix the answer shape to a select-with-options, or move the field to manual permanently?
+3. **Extension shipping.** `Extension fill` is flagged and read-only until G1, but it still needs a store review window. Is the extension a this-week deliverable or next?
+
+---
+
+## Changelog — 2026-12-05
+
+Unchanged from the prior record except where noted by an open defect above.
+
+- `chrome.mjs` attaches over CDP, reports failures, separates disconnect from closing.
+- `launch-chrome.ps1` starts the dedicated profile and checks the same endpoint.
+- `package.json` exposes the launcher.
+- `browser-gates.mjs` recognizes visible auth and verification screens.
+- `pacing.mjs` spaces writes, persists start timestamps.
+- `.env.example` documents rate, interval, alert settings.
+- `browser-fields.mjs` keeps shadow-root lookup and keyboard input, guards newlines.
+- `runner.mjs` coordinates CDP, context, pacing, handoffs, takeover, submission tracking.
+- `tasks.mjs` persists page copies, resets interrupted actions.
+- `server.mjs` wires settings, exposes handoff and tab controls.
+- `public/index.html` shows handoff alerts, Continue, prepared-tab controls, saved text, next eligible start.
+- `apply.mjs` routes CLI jobs through the queue, spaces writes.
+- `assist.mjs` passes context to the planner, honors pacing.
+- `collector.mjs`, `discovery.mjs` collect through the connected Chrome.
+- `page-inventory.mjs` captures open shadow roots, produces visible text.
+- `funnel.mjs` carries captures into tasks, records outcomes.
+- `master.mjs` includes captures and feedback in the advisory request.
+- `feedback.mjs` puts applicant flags first, retains resolved flags, surfaces at final review.
+- `recorder.mjs`, `resolver.mjs` record events and redacted snapshots, support template promotion, send drift back.
+- `workstation-contract.mjs`, `contract.test.mjs`, `flags.json` add fixtures and defaults.
+- `application-entry.mjs` identifies six application URL families, keeps posting and form captures, uses the verified ATS URL.
+- Tests: `collector`, `demo`, `funnel`, `tasks`, `contract`. 48 passing.
+- `README.md` documents startup and controls. `TODO.md` records the audit.
