@@ -64,6 +64,7 @@ export const API_DESCRIPTION = {
   actionTypes: ACTION_TYPES,
   endpoints: {
     'GET /api/state': 'Tasks, runner state, recent logs.',
+    'GET /api/health': 'App liveness, running build, process and non-secret connection readiness. Does not open Chrome.',
     'POST /api/chrome/open': 'Open the persistent workstation profile at Chrome account settings.',
     'GET /api/events': 'Server-sent events: state, task, log, frame.',
     'GET /api/frame.jpg': 'Latest browser screenshot (JPEG).',
@@ -129,7 +130,9 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims } = {}) {
+export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
+  const startedAt = new Date().toISOString()
+  const runningBuild = typeof buildSha === 'string' && /^[a-f0-9]{40}$/.test(buildSha) ? buildSha : null
   let searchSessionActive = !manualSearchSession
   let searchSessionRevision = 0
   const searchSession = () => ({ required: manualSearchSession, active: searchSessionActive, applicationLimit })
@@ -585,6 +588,12 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       return send(response, 200, await readFile(resolve(here, 'public/funnel.html'), 'utf8'), 'text/html; charset=utf-8')
     }
     if (method === 'GET' && path === '/api') return send(response, 200, API_DESCRIPTION)
+    if (method === 'GET' && path === '/api/health') return send(response, 200, {
+      schema: 1, name: 'job-apply-bot', status: 'ok', buildSha: runningBuild, startedAt, pid: process.pid,
+      chrome: { connected: Boolean(runner.browser?.connected), endpoint: 'http://localhost:9222' },
+      extensionClaims: { configured: Boolean(extensionClaims?.extensionId && extensionClaims?.token) },
+      jobs: funnel.list().length, tasks: store.list().length
+    })
     if (method === 'GET' && path === '/api/state') {
       return send(response, 200, { tasks: store.list(), runner: runner.state(), searchSession: searchSession(), logs: runner.logs.slice(-100), frame: runner.lastFrame })
     }

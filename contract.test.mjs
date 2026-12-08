@@ -14,6 +14,68 @@ import { Recorder } from './recorder.mjs'
 import { createApp } from './server.mjs'
 import { selectAvailableOption } from './browser-fields.mjs'
 
+test('job.list filters and paginates without exposing mutable store records', async () => {
+  const funnel = new Funnel({ tasks: new TaskStore() })
+  const contract = new WorkstationContract({ funnel })
+  for (const title of ['Platform Engineer', 'Data Engineer', 'Accountant']) await contract.call('job.create', { url: 'https://jobs.example/' + encodeURIComponent(title), title })
+  const page = await contract.call('job.list', { search: 'engineer', limit: 1 })
+  assert.equal(page.total, 2)
+  assert.equal(page.jobs.length, 1)
+  assert.equal(page.nextOffset, 1)
+  const next = await contract.call('job.list', { search: 'engineer', offset: page.nextOffset, limit: 1 })
+  assert.notEqual(next.jobs[0].id, page.jobs[0].id)
+  assert.equal(next.nextOffset, null)
+  assert.equal((await contract.call('job.list', { state: 'Ready' })).total, 0)
+  page.jobs[0].answers.changed = 'Do not mutate the store'
+  assert.equal(funnel.get(page.jobs[0].id).answers.changed, undefined)
+  await assert.rejects(contract.call('job.list', { limit: 0 }), { status: 400 })
+  await assert.rejects(contract.call('job.list', { state: 'Invented' }), { status: 400 })
+})
+
+test('job.update and answer.put reuse record guards and survive reload', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'contract-write-handlers-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({ values: {} }))
+  const options = { file: join(dir, 'funnel.json'), tasks: new TaskStore(), profilePath,
+    checkLink: async () => ({ status: 'valid' }), discover: async () => ({ title: 'Role', questions: [{ key: 'reason', label: 'Why this role?', type: 'textarea', required: true }] }) }
+  const funnel = new Funnel(options)
+  const contract = new WorkstationContract({ funnel })
+  const job = await contract.call('job.create', { url: 'https://jobs.example/answers' }, { review: true })
+  await funnel.settled()
+  await contract.call('job.update', { id: job.id, patch: { notes: 'Reviewed through the shared contract' } })
+  const saved = await contract.call('answer.put', { jobId: job.id, key: 'reason', value: 'My build and reliability experience.' })
+  assert.equal(saved.value, 'My build and reliability experience.')
+  assert.equal((await contract.call('job.get', { id: job.id })).notes, 'Reviewed through the shared contract')
+  await assert.rejects(contract.call('job.update', { id: job.id, patch: { stage: 'Submitted', submittedAt: 'fake' } }), { status: 400 })
+  await assert.rejects(contract.call('answer.put', { jobId: job.id, key: 'unknown', value: 'No invented fields' }), { status: 400 })
+  const reopened = new Funnel(options)
+  await reopened.load()
+  assert.equal((await new WorkstationContract({ funnel: reopened }).call('answer.get', { jobId: job.id, key: 'reason' })).value, saved.value)
+  await funnel.closeDiscovery()
+  await reopened.closeDiscovery()
+})
+
+test('trace.get returns only the requested owner trace and excludes a seeded secret', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'contract-trace-read-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const funnel = new Funnel({ tasks: new TaskStore() })
+  const recorder = new Recorder(join(dir, 'traces'))
+  let contract = new WorkstationContract({ funnel, recorder })
+  const first = await contract.call('job.create', { url: 'https://jobs.example/first' })
+  const other = await contract.call('job.create', { url: 'https://jobs.example/other' })
+  const trace = await contract.call('trace.open', { jobId: first.id })
+  await contract.call('trace.append', { jobId: first.id, traceId: trace.id, event: 'input', selector: '#email', value: 'SEEDED_SECRET_DO_NOT_PERSIST_123' })
+  await contract.call('trace.close', { jobId: first.id, traceId: trace.id, outcome: 'abandoned' })
+  contract = new WorkstationContract({ funnel, recorder: new Recorder(join(dir, 'traces')) })
+  const read = await contract.call('trace.get', { jobId: first.id, traceId: trace.id })
+  assert.equal(read.meta.id, trace.id)
+  assert.equal(read.events.length, 1)
+  assert.equal(read.events[0].value, '[REDACTED]')
+  assert.equal(JSON.stringify(read).includes('SEEDED_SECRET'), false)
+  await assert.rejects(contract.call('trace.get', { jobId: other.id, traceId: trace.id }), { status: 404 })
+})
+
 test('dropdown abort after eligibility lookup prevents a late field write', async () => {
   const controller = new AbortController()
   let calls = 0

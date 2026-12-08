@@ -26,6 +26,28 @@ import { TrainingStore } from './training.mjs'
 // CI containers often lack the user namespaces Chrome's sandbox needs.
 const launch = () => puppeteer.launch({ headless: true, args: process.env.CI_NO_SANDBOX ? ['--no-sandbox'] : [] })
 
+test('health identifies the running build without opening Chrome or exposing credentials', async t => {
+  let browserStarts = 0
+  const credential = 'health-fixture-only-claim-credential'
+  const app = await createApp({ buildSha: 'a'.repeat(40), launch: async () => { browserStarts++; throw new Error('Health must not launch Chrome') },
+    extensionClaims: { extensionId: 'a'.repeat(32), token: credential } })
+  app.server.listen(0, '127.0.0.1')
+  await once(app.server, 'listening')
+  t.after(() => app.close())
+  const response = await fetch(`http://127.0.0.1:${app.server.address().port}/api/health`)
+  assert.equal(response.status, 200)
+  const health = await response.json()
+  assert.equal(health.schema, 1)
+  assert.equal(health.name, 'job-apply-bot')
+  assert.equal(health.status, 'ok')
+  assert.equal(health.buildSha, 'a'.repeat(40))
+  assert.equal(health.pid, process.pid)
+  assert.equal(health.chrome.connected, false)
+  assert.equal(health.extensionClaims.configured, true)
+  assert.equal(JSON.stringify(health).includes(credential), false)
+  assert.equal(browserStarts, 0)
+})
+
 test('trace resolver uses ordered tiers and hands label drift to the operator', () => {
   const base = { selector: '#live', tag: 'input', type: 'text', frame: 'main' }
   for (const [index, key] of RESOLUTION_TIERS.entries()) {

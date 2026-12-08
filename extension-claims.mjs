@@ -24,10 +24,10 @@ export function createExtensionClaimClient({ endpoint, token, chromeApi = global
     const data = await response.json().catch(() => null)
     if (!response.ok) throw fail(response.status, data?.error ?? 'The workstation rejected this claim operation.')
     const result = data?.result
-    if (data?.v !== 1 || data?.schema !== 1 || result?.schema !== 1 || result.jobId !== input.jobId ||
+    if (data?.v !== 1 || data?.schema !== 1 || result?.schema !== 1 || typeof result.jobId !== 'string' || (input.jobId && result.jobId !== input.jobId) ||
         result.tabId !== input.targetId || result.clientTabId !== input.tabId || result.writer !== 'extension' ||
         typeof result.token !== 'string' || !Number.isFinite(result.expiresAt) ||
-        (tool === 'claim.release' ? result.status !== 'released' : result.status !== 'active' || result.expiresAt <= Date.now())) {
+        (tool === 'claim.release' ? result.status !== (input.review ? 'review' : 'released') : result.status !== 'active' || result.expiresAt <= Date.now())) {
       throw fail(502, 'The workstation returned an invalid writer claim. Stop filling and review the original tab.')
     }
     return result
@@ -41,19 +41,22 @@ export function createExtensionClaimClient({ endpoint, token, chromeApi = global
     return { jobId: lease.jobId, targetId: lease.tabId, tabId: lease.clientTabId, claimToken: lease.token }
   }
 
-  return {
-    async acquire(jobId, tabId) {
+  async function acquire(identity, tabId) {
       if (!Number.isSafeInteger(tabId) || tabId < 0) throw fail(400, 'Choose an existing Chrome tab.')
       if (!chromeApi?.debugger?.getTargets) throw fail(409, 'The claim client needs the Chrome debugger permission to resolve tab IDs.')
       const targets = (await chromeApi.debugger.getTargets()).filter(target => target.tabId === tabId && target.type === 'page')
       if (targets.length !== 1 || !targets[0].id) throw fail(409, 'The original Chrome application tab is unavailable.')
-      return call('claim.acquire', { jobId, tabId: String(tabId), targetId: targets[0].id })
-    },
+      return call('claim.acquire', { ...identity, tabId: String(tabId), targetId: targets[0].id })
+  }
+
+  return {
+    acquire(jobId, tabId) { return acquire({ jobId }, tabId) },
+    acquireForUrl(jobUrl, tabId) { return acquire({ jobUrl }, tabId) },
     async renew(lease) {
       const input = binding(lease)
       if (!Number.isFinite(lease.expiresAt) || lease.expiresAt <= Date.now()) throw fail(409, 'The writer lease expired. Review the original tab before retrying.')
       return call('claim.renew', input)
     },
-    release(lease) { return call('claim.release', binding(lease)) }
+    release(lease, { review } = {}) { return call('claim.release', { ...binding(lease), ...(review && { review }) }) }
   }
 }

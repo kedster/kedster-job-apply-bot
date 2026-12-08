@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { fieldDescriptor, resolveField } from './resolver.mjs'
 import { inspectPage } from './page-inventory.mjs'
+import { versionRecord, versionRecords } from './record-schema.mjs'
 
 const cleanHost = (url) => {
   const host = encodeURIComponent(new URL(url).hostname)
@@ -255,6 +256,16 @@ export class Recorder {
         try { return { dir, meta: JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8')) } } catch { return null }
       }))
     return traces.filter(Boolean).sort((a, b) => b.meta.startedAt.localeCompare(a.meta.startedAt))
+  }
+
+  async get(task, traceId) {
+    const trace = (await this.traces(task)).find(({ meta }) => meta.taskId === task.id && meta.id === traceId)
+    if (!trace) throw Object.assign(new Error('No trace with that ID belongs to this record.'), { status: 404 })
+    const run = this.runs.get(task.id)
+    if (run?.meta.id === traceId) await run.tail
+    const lines = (await readFile(join(trace.dir, 'steps.jsonl'), 'utf8')).split(/\r?\n/).filter(Boolean)
+    return { schema: 1, meta: versionRecord(trace.meta, 'trace metadata'),
+      events: versionRecords(lines.map(line => JSON.parse(line)), 'trace events') }
   }
 
   async plan(task, snapshot, configured, mode = 'configured') {

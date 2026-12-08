@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { urlKey } from './funnel.mjs'
+import { STAGES, urlKey } from './funnel.mjs'
 import { assertHttpUrl } from './tasks.mjs'
 import { RECORD_SCHEMA, versionRecord, versionRecords } from './record-schema.mjs'
 
@@ -98,19 +98,19 @@ export class WorkstationContract {
         data.claims.push({ ...claim, status: 'expired', recoveryPending: true, timestamp: new Date(this.now()).toISOString() })
       }
       return [...new Map(data.claims.map((claim) => [claim.tabId, claim])).values()]
-        .filter((claim) => claim.status === 'expired' && claim.recoveryPending)
+        .filter((claim) => ['expired', 'review'].includes(claim.status) && claim.recoveryPending)
     })
     for (const claim of pending) {
       const job = this.funnel?.list().find((item) => item.id === claim.jobId)
       const task = this.funnel?.tasks.list().find((item) => item.id === (job?.taskId ?? claim.jobId))
       if (task && !task.confirmed) {
         await this.funnel.tasks.setStatus(task, 'operator_filled', {
-          attention: 'Writer claim expired. Review the original Chrome tab before continuing.',
-          claimExpiredAt: claim.timestamp
+          attention: claim.reviewReason ?? 'Writer claim expired. Review the original Chrome tab before continuing.',
+          ...(claim.status === 'expired' && { claimExpiredAt: claim.timestamp })
         })
       }
       await this.#write((data) => {
-        const entry = data.claims.findLast((item) => item.token === claim.token && item.status === 'expired')
+        const entry = data.claims.findLast((item) => item.token === claim.token && ['expired', 'review'].includes(item.status))
         if (entry) entry.recoveryPending = false
       })
     }
@@ -160,6 +160,26 @@ export class WorkstationContract {
         return this.funnel.create(input, { review: options.review ?? false, link: options.link ?? null })
       case 'job.get':
         return record(this.funnel.get(required(input.id, 'job id')))
+      case 'job.list': {
+        const { offset = 0, limit = 50, state, search = '' } = input
+        if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
+            state !== undefined && !STAGES.includes(state) || typeof search !== 'string' || search.length > 200) {
+          throw fail(400, 'Use a valid state, search text, offset, and a page size from 1 to 100.')
+        }
+        const needle = search.trim().toLowerCase()
+        const jobs = this.funnel.list().filter(job => (!state || job.stage === state) &&
+          (!needle || [job.title, job.company, job.url].some(value => String(value ?? '').toLowerCase().includes(needle))))
+        return record({ jobs: structuredClone(jobs.slice(offset, offset + limit)), total: jobs.length, offset, limit,
+          nextOffset: offset + limit < jobs.length ? offset + limit : null })
+      }
+      case 'job.update': {
+        const id = required(input.id, 'job id')
+        const patch = input.patch
+        const allowed = new Set(['url', 'title', 'company', 'location', 'notes', 'sourceLabel', 'resumeId', 'successSelector'])
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length ||
+            Object.keys(patch).some(key => !allowed.has(key))) throw fail(400, 'Use editable job fields; state and submission history are managed separately.')
+        return record(await this.funnel.update(id, patch))
+      }
       case 'job.state': {
         const id = required(input.id, 'job id')
         if (options.funnelDrive && input.state !== undefined) {
@@ -211,6 +231,19 @@ export class WorkstationContract {
         const key = required(input.key, 'answer key')
         const answer = await this.funnel.answerValue(jobId, key)
         return record({ jobId, key, value: answer?.value ?? null, source: answer?.source ?? null })
+      }
+      case 'answer.put': {
+        const jobId = required(input.jobId, 'job id')
+        const key = required(input.key, 'answer key')
+        if (input.save !== undefined && typeof input.save !== 'boolean') throw fail(400, 'save must be true or false.')
+        await this.funnel.answer(jobId, [{ key, value: input.value, save: input.save === true }])
+        const answer = await this.funnel.answerValue(jobId, key)
+        return record({ jobId, key, value: answer?.value ?? null, source: answer?.source ?? null })
+      }
+      case 'trace.get': {
+        if (!this.recorder) throw fail(409, 'Recording is unavailable.')
+        const task = this.#traceOwner(required(input.jobId, 'job or task id'))
+        return this.recorder.get(task, required(input.traceId, 'trace id'))
       }
       case 'trace.open': {
         if (!this.recorder) throw fail(409, 'Recording is unavailable.')
@@ -295,7 +328,8 @@ export class WorkstationContract {
           if (latest?.status !== 'active' || latest.token !== token || latest.expiresAt <= this.now()) throw fail(409, 'The tab claim expired, is missing, or belongs to another writer.')
           if (latest.extensionClientId !== options.extensionClientId || latest.clientTabId !== options.clientTabId ||
               input.jobId !== undefined && latest.jobId !== input.jobId) throw fail(409, 'The writer claim belongs to another client binding.')
-          const released = { ...latest, status: 'released', timestamp: timestamp() }
+          const released = { ...latest, status: options.reviewReason ? 'review' : 'released', timestamp: timestamp(),
+            ...(options.reviewReason && { recoveryPending: true, reviewReason: options.reviewReason }) }
           data.claims.push(released)
           return released
         })

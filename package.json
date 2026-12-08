@@ -11,9 +11,10 @@
     "apply": "node --env-file-if-exists=.env apply.mjs",
     "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs claim-gateway.test.mjs",
-    "test:contract": "node --test contract.test.mjs claim-gateway.test.mjs",
-    "test:integration:kedster": "node integration/kedster-chrome.mjs"
+    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
+    "test:contract": "node --test contract.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs",
+    "test:integration:kedster": "node integration/kedster-chrome.mjs",
+    "test:integration:shared": "node integration/shared-extension.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",

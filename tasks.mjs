@@ -199,7 +199,7 @@ export class TaskStore extends EventEmitter {
 
   async update(id, patch, pageCopies) {
     const task = this.get(id)
-    if (task.claimExpiredAt) throw Object.assign(new Error('Resolve the expired writer claim before editing this task.'), { status: 409 })
+    if (task.status === 'operator_filled' || task.claimExpiredAt) throw Object.assign(new Error('Resolve the writer review before editing this task.'), { status: 409 })
     if (task.status === 'running' || task.status === 'awaiting_approval') {
       throw Object.assign(new Error('Stop the task before editing it.'), { status: 409 })
     }

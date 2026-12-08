@@ -438,6 +438,11 @@ export class Funnel extends EventEmitter {
   }
 
   #set(job, stage, reason = null, extra = {}) {
+    const task = job.taskId && this.tasks.list().find(task => task.id === job.taskId)
+    if (task?.status === 'operator_filled' && !task.confirmed) {
+      stage = 'Needs Review'
+      reason = task.attention ?? 'Review the original Chrome tab and resolve the application outcome.'
+    }
     Object.assign(job, extra, { stage, reason, updatedAt: new Date().toISOString() })
     if (stage === 'Submitted') job.submittedAt ??= job.updatedAt
     this.emit('change', job)
@@ -716,6 +721,11 @@ export class Funnel extends EventEmitter {
 
   async update(id, patch = {}) {
     const job = this.get(id)
+    const review = job.taskId && this.tasks.list().find(task => task.id === job.taskId)?.status === 'operator_filled'
+    if (review && ((patch.url !== undefined && urlKey(patch.url) !== urlKey(job.url)) ||
+        (patch.resumeId !== undefined && patch.resumeId !== (job.resumeId ?? '')))) {
+      throw fail(409, 'Resolve the original application outcome before changing its URL or resume.')
+    }
     if (BUSY.has(job.stage)) throw fail(409, 'Stop the job before editing it.')
     const fields = this.#clean(patch, false)
     if (patch.resumeId !== undefined) {
@@ -814,6 +824,9 @@ export class Funnel extends EventEmitter {
   /** Rerun link validation and discovery. */
   async review(id, { fresh = true, continueInChrome = false } = {}) {
     const job = this.get(id)
+    if (job.taskId && this.tasks.list().find(task => task.id === job.taskId)?.status === 'operator_filled') {
+      throw fail(409, 'Resolve the writer review in the original Chrome tab before rediscovering this job.')
+    }
     if (BUSY.has(job.stage) || ['Submitted', 'Duplicate'].includes(job.stage)) throw fail(409, `A ${job.stage.toLowerCase()} job cannot be reviewed.`)
     if (job.attempted) throw fail(409, 'Submission may already have occurred. Resolve that before reviewing.')
     if (job.discoveryWork?.status === 'paused' && !continueInChrome) return job

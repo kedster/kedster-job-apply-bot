@@ -4,7 +4,7 @@
 
 | # | Gate | Why it blocks |
 | --- | --- | --- |
-| G1 | Unify tab claims across workstation (CDP target IDs) and extension (Chrome tab IDs) against one store-side key. | Until one tab has one key, "one writer per tab" is unenforceable and both clients will type into the same field. Contract tests currently pass without testing this invariant. |
+| G1 — verified 2026-12-08 | Shared claims across workstation (CDP target IDs) and installed extension (Chrome tab IDs). | Closed for the dedicated workstation Chrome. Actual installed client and popup, renewal/cancellation, and deployed opposing-writer checks pass. |
 | G2 | Verify one real employer flow end to end: sign in, verification, submit, confirmation. | Local fixtures use a fake employer over a real CDP connection. The pacing, handoff, and late-email paths have never met a real form. |
 | G3 | Verify an unrecognized employer confirmation: confirm in Chrome, then mark the funnel job submitted manually. | Manual confirmation is the fallback for the whole submission path and is untested on a live site. |
 
@@ -22,7 +22,7 @@ Statuses, used everywhere below: **SHIPPED** (merged, dated, evidence linked) ·
 | A4 | Attach, disconnect, and relaunch against a still-running browser. | SHIPPED 2026-12-05 | manual | 2026-12-05 |
 | A5 | 48 automated tests pass, including rolling limit, mouse handoff, late email alert, manual confirmation. | SHIPPED 2026-12-05 | `npm test` | 2026-12-05 |
 | A6 | Manual confirmation updates the linked task and prevents requeue. | SHIPPED 2026-12-05 | `tasks.test.mjs` | 2026-12-05 |
-| G1 | Claim keys unified; a second client on a claimed tab is rejected. | OPEN | — | — |
+| G1 | Claim keys unified; a second client on a claimed tab is rejected. | SHIPPED 2026-12-08 | `claim-gateway.test.mjs`, `extension-runtime.test.mjs`, `integration/shared-extension.mjs`, `deploy/verify-shared-extension.mjs`; pinned installed client verified in dedicated Chrome | 2026-12-08 |
 | G2 | Live employer flow. | OPEN | — | — |
 | G3 | Live unrecognized confirmation. | OPEN | — | — |
 
@@ -36,7 +36,7 @@ The Funnel and Drive changes run locally and were verified against fixtures. The
 | --- | --- | --- |
 | Imports and settings | CSV source labels and mapping, Kedster preview and import, persisted scheduling for Kedster, Greenhouse and board URLs, and Data & API settings. The workstation search session gates network imports. `funnel.test.mjs`, `funnel-drive.test.mjs`, `workstation-imports.test.mjs` | Other board APIs and product-wide scheduling remain on their existing roadmap. |
 | Drive and tracking | Queue then Drive, Stop with saved progress, Abort and Park, optional-field Skip, Needs Human, Blocked, Duplicate, host Held and resume, and first-write `submittedAt`. `funnel-drive.test.mjs`, `workstation-ops.test.mjs`; Chrome layout checked at 1024, 1280 and 1920 px. | `Needs Account`, shared `submitted_at` contract verification, canary-gated healing, and watchdog acceptance. Submission remains operator-controlled. |
-| G1 claim foundation | Same-job and same-tab conflicts, 90-second leases, token-checked renewal, a 30-second runner heartbeat, and persisted expiry recovery to `operator_filled`. An opt-in authenticated extension gateway shares this store and binds Chrome tab handles to CDP targets. Native extension/CDP exclusion is tested. `contract.test.mjs`, `funnel-drive.test.mjs`, `claim-gateway.test.mjs` | Migrate the deployed Kedster extension from its independent claim store to this gateway and verify its renewal/expiry lifecycle. G1 remains OPEN. |
+| G1 claim foundation | Shared job/target ownership, 90-second renewable leases, expiry recovery, and actual installed-client migration are verified. The dedicated Chrome's pinned extension is paired to the live gateway. `contract.test.mjs`, `claim-gateway.test.mjs`, `extension-runtime.test.mjs`, `integration/shared-extension.mjs`, `deploy/verify-shared-extension.mjs` | G1 closed in the dedicated workstation profile. G2 is the next acceptance gate. |
 | G2 and G3 | Fixture coverage for the application and manual confirmation paths. `tasks.test.mjs`, `funnel.test.mjs` | Both live employer checks remain OPEN, in order after G1. |
 
 **Local suite on 2026-12-07:** `demo` 2, `tasks` 35, `funnel` 32, `collector` 6, `contract` 7, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 8. **103 passed** in the serial run of the files listed by `npm test`. The prior 48-test acceptance count remains historical.
@@ -57,6 +57,18 @@ The gateway remains disabled in the running app until configured. The existing K
 
 **Verified 2026-12-08:** `npm test` — `demo` 2, `tasks` 35, `funnel` 32, `collector` 6, `contract` 11, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 12, `claim-gateway` 7. **118 passed, 0 failed** in the final full run. The first full run had a 30-second timeout in `funnel search reads preferences and adds only a user-selected result`; that test passed in isolation and the full suite then passed without competing reviewer browser launches. Review found no critical or important code issues. No Funnel layout or installed extension changes.
 
+### Operational deployment and G1 acceptance — 2026-12-08
+
+**G1 is closed for the supported dedicated workstation Chrome profile.** The installed CoverLetterAI/Kedster client now calls the shared gateway; its old claim store is unused for fills. The backed-up migration preserves unrelated extension functionality and adds an isolated writer permit, 30-second renewal, an absolute deadline, cancellation, and operator-review handoff. URL lookup resolves only an existing queued Funnel job. Recheck readiness, answer edits and note edits preserve that review; changing the URL or re-discovering the job requires explicit outcome resolution.
+
+The actual client sources and native popup passed both writer acquisition orders, renewal-loss cancellation, expired/foreign permit rejection, manual submission preservation, and review handoff in temporary Chrome. The installed extension `eilgkpmmnpjmjbebdmpmeklehhblpkfl` was then installed and paired in the real dedicated Chrome. A separate temporary store and local fixture verified opposing writers there; the production gateway authenticated the saved pairing and rejected the unknown fixture job. No employer records were changed by these checks.
+
+The local app is deployed on port 3002 with `GET /api/health`. The project-owned restart script waits for runner work **and extension claims**; the **Kedster Job Workstation** logon task is registered for the current user. Credentials and exact extension-file backups remain local and ignored. Other services and their unrelated working trees were preserved. The cancelled wrong-chat Process Maps dependency work was preserved separately and excluded from this release.
+
+All four missing contract handlers now exist: `job.list` filters/paginates; `job.update` uses the existing editable-field guards; `answer.put` uses the existing answer/readiness rules; `trace.get` reads only the requested owner's recorded events. A seeded-secret regression verifies trace value redaction.
+
+**Verified:** final full `npm test` — `demo` 2, `tasks` 36, `funnel` 32, `collector` 6, `contract` 14, `login` 2, `workstation-imports` 3, `workstation-ops` 8, `funnel-drive` 12, `claim-gateway` 9, `extension-runtime` 3, `extension-migration` 2, `deployment` 1. **130 passed, 0 failed.** Both native integration scripts passed; deployed-client verification and credential read-back passed. Review found and fixed durable-review and active-claim restart defects. **G2 and G3 remain OPEN pending real operator login/verification/submission and outcome acceptance.** Fixture evidence does not close them.
+
 ---
 
 ## Open defects
@@ -65,7 +77,7 @@ The gateway remains disabled in the running app until configured. The existing K
 | --- | --- | --- |
 | D1 | Nebius city picker is flagged for manual review. The prepared answer is a plain-text location while the widget is a picker, so the field is not actually ready. Also worth confirming the location is right for a role listed as Remote. | `page-inventory.mjs`, `runner.mjs` |
 | D2 | Dedupe is URL-only. Cross-board dedupe by company + title is NEXT, so the same job from LinkedIn and the company site creates two records today. | `funnel.mjs` |
-| D3 | Canonicalization ownership is contradictory: the store owns `job.canonicalize`, but the funnel is described as owning the canonical URL guard. Resolution below. | `funnel.mjs` |
+| D3 | RESOLVED: the store owns canonicalization and dedupe; UI and contract writes use the same Funnel store implementation. | `funnel.mjs`, `workstation-contract.mjs` |
 | D4 | Two different things are called a claim: tab claims (`claim.acquire`) and pacing slots (`ApplicationPacer.claim`). Rename pacing to `pacing.reserve` / `pacing.release`. | `pacing.mjs` |
 
 ---
@@ -87,7 +99,7 @@ notify  flag.get
 
 Added: `job.list` (the board cannot enumerate without it), `job.update` (nothing wrote field-level edits), `trace.get` (replay was unreachable), `answer.put` (the answer bank was read-only), `claim.renew`.
 
-**Current contract coverage.** `claim.renew` is implemented with token ownership and live-expiry checks. `job.list`, `job.update`, `trace.get`, and `answer.put` still need shared contract handlers. The existing workstation HTTP routes provide listing and editing for the UI.
+**Current contract coverage.** `claim.renew`, `job.list`, `job.update`, `trace.get`, and `answer.put` are implemented and covered by persistence, owner isolation, validation, filtering/pagination, and redaction checks. The existing HTTP routes use the same local store for the UI.
 
 Rules:
 
@@ -330,9 +342,9 @@ All LATER, unchanged: company dossier and signals, Glassdoor summary, salary ben
 | File input retry-once | SHIPPED | — |
 | Generation never blocks parking | SHIPPED | — |
 | Contract tests | SHIPPED | — |
-| Claim TTL and reaper | **OPEN** (basic workstation implemented and tested; shared extension integration remains under G1) | `claim.expires_at` |
-| Redaction test | **OPEN** | `trace.redacted_keys[]` |
-| Health endpoint | NEXT | — |
+| Claim TTL and reaper | SHIPPED 2026-12-08; basic writer and deployed shared extension verified under G1 | `claim.expires_at`, `extension-runtime.mjs` |
+| Redaction test | SHIPPED 2026-12-08 for seeded trace-value redaction; reserved metadata remains additive | `contract.test.mjs` |
+| Health endpoint | SHIPPED 2026-12-08 | `GET /api/health`, `tasks.test.mjs` |
 | Quiet-hours scheduling | NEXT | `schedule.quiet` |
 
 ### Cut

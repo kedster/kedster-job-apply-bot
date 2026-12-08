@@ -1,4 +1,7 @@
-param([string]$ProxyServer = $env:JOB_APPLY_CHROME_PROXY)
+param(
+    [string]$ProxyServer = $env:JOB_APPLY_CHROME_PROXY,
+    [switch]$DeployExtensions
+)
 
 $ErrorActionPreference = 'Stop'
 $proxyArgument = $null
@@ -37,6 +40,7 @@ $chromeArguments = @(
     '--no-first-run'
 )
 if ($proxyArgument) { $chromeArguments += $proxyArgument }
+if ($DeployExtensions) { $chromeArguments += '--enable-unsafe-extension-debugging' }
 Start-Process -FilePath $chrome -ArgumentList $chromeArguments -WindowStyle Normal
 for ($attempt = 0; $attempt -lt 20; $attempt++) {
     if (Test-ChromeEndpoint) {
