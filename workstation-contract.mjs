@@ -11,7 +11,7 @@ const fail = (status, message) => Object.assign(new Error(message), { status })
 const record = (fields) => ({ schema: CONTRACT_SCHEMA, ...fields })
 const empty = () => record({ claims: [], notifications: [], flagReads: [], files: [] })
 const MAX_FILE = 12 * 1024 * 1024
-const FILE_KINDS = new Set(['resume', 'cover_letter', 'posting_shot', 'submit_shot', 'resume_txt', 'attachment'])
+const FILE_KINDS = new Set(['resume', 'cover_letter', 'posting_text', 'posting_shot', 'submit_shot', 'resume_txt', 'attachment'])
 
 async function readJson(path, fallback) {
   if (!path) return fallback
@@ -195,6 +195,14 @@ export class WorkstationContract {
         const kind = required(input.kind, 'file kind')
         if (!FILE_KINDS.has(kind)) throw fail(400, 'Unsupported file kind.')
         const reused = input.reused_from === undefined ? null : required(input.reused_from, 'reused file id')
+        let posting
+        if (kind === 'posting_text') {
+          this.funnel.get(jobId)
+          const sourceUrl = assertHttpUrl(input.sourceUrl)
+          if (typeof input.capturedAt !== 'string' || !Number.isFinite(Date.parse(input.capturedAt))) throw fail(400, 'Use a valid posting capture timestamp.')
+          if (reused) throw fail(400, 'Posting snapshots are versioned within their job, not reused across jobs.')
+          posting = { sourceUrl, capturedAt: input.capturedAt, truncated: input.truncated === true }
+        }
         let stored
         if (!reused) {
           const name = required(input.name, 'file name', 240)
@@ -211,7 +219,11 @@ export class WorkstationContract {
             if (original.kind !== kind) throw fail(409, 'A reuse pointer must reference the same file kind.')
             stored = { name: original.name, bytes: original.bytes, sha256: original.sha256 }
           }
-          const file = record({ id: randomUUID(), jobId, kind, ...stored, reused_from: reused, version: 1, timestamp: timestamp() })
+          const previous = posting && data.files.filter(file => file.jobId === jobId && file.kind === kind)
+          const latest = previous?.at(-1)
+          if (latest && latest.sha256 === stored.sha256 && latest.sourceUrl === posting.sourceUrl && latest.truncated === posting.truncated) return latest
+          const version = previous ? Math.max(0, ...previous.map(file => file.version)) + 1 : 1
+          const file = record({ id: randomUUID(), jobId, kind, ...stored, ...posting, reused_from: reused, version, timestamp: timestamp() })
           data.files.push(file)
           return file
         })

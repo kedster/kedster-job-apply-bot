@@ -144,6 +144,11 @@ test('Funnel UI executes import, sign-in, answers, Drive and durable submission 
   await until(() => job.link.status === 'valid' && job.stage === 'Needs Information', 'Signed-in review did not discover the missing answer')
   assert.equal(job.reviewTabId, target)
   assert.equal(applicationVisits, visits, 'Continue must not navigate the signed-in form again')
+  const savedPosting = `a[href="${base}/api/funnel/jobs/${job.id}/posting"]`
+  await ui.waitForSelector(savedPosting)
+  const postingText = await fetch(base + '/api/funnel/jobs/' + job.id + '/posting')
+  assert.equal(postingText.status, 200)
+  assert.match(await postingText.text(), /Build reliable software workflows/)
   steps.push('Manual sign-in and Continue: exact authenticated application tab reused without navigation')
   console.log(steps.at(-1))
 

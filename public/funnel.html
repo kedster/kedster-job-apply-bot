@@ -846,6 +846,7 @@ function jobView(job) {
     external(job.url,job.url,'url record-url')+jobActions(job,false)+(native && workstationOnline?'<div class="actions">'+control.map(([name,action])=>button(name,action,id,'ghost')).join('')+
       href('/workstation?jobTools='+encodeURIComponent(job.id),'Workstation job tools','control')+'</div>':'')+'</section>'+
     '<section class="panel stack"><h2 class="label">Posting description</h2>'+
+    (job.postingSnapshot?.fileId?external(location.origin+'/api/funnel/jobs/'+encodeURIComponent(job.id)+'/posting','Saved posting text · v'+job.postingSnapshot.version+(job.postingSnapshot.truncated?' · Partial':''),'control'):'')+
     (job.description?'<div class="posting">'+esc(job.description)+'</div>':empty('Retry discovery to retrieve the posting description.'))+'</section>'+
     '<section class="panel stack"><div class="row split"><h2 class="label">Discovered fields</h2><span class="mono muted">'+job.answers.length+'</span></div>'+fieldsView(job)+'</section>'+
     '<section class="panel stack"><h2 class="label">Validation history</h2>'+

@@ -6,7 +6,7 @@ import { WorkstationContract } from './workstation-contract.mjs'
 import { createClaimGateway } from './claim-gateway.mjs'
 import { WorkstationImports } from './workstation-imports.mjs'
 import { WorkstationOps } from './workstation-ops.mjs'
-import { draftAnswer } from './apply.mjs'
+import { draftAnswer, draftAnswerRecord } from './apply.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -268,16 +268,23 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     importPostings: (jobs) => funnel.importCsv(jobsToCsv(jobs.map((job) => ({ ...job, company: job.company ?? job.board }))), { source: 'collector' }),
     onChange: (state) => broadcast('imports', state)
   })
-  await funnel.load()
-  for (const [host, state] of Object.entries(operations.status().hosts)) {
-    if (state.held) await funnel.setDriveHold(host, true)
-  }
   const contract = new WorkstationContract({
     funnel, recorder,
     file: dataFile && resolve(dirname(dataFile), 'workstation-contract.json'),
     flagFile: resolve('flags.json'),
     onFlagRead: ({ host, name, value }) => runner.log(`Flag ${name} on ${host} resolved to ${value}.`, 'info', null)
   })
+  funnel.capturePosting = async (job, found) => {
+    const file = await contract.call('file.put', { jobId: job.id, kind: 'posting_text', name: 'posting.txt',
+      sourceUrl: found.sourceUrl ?? job.url, capturedAt: found.checkedAt ?? job.link.checkedAt,
+      truncated: found.descriptionTruncated === true, contentBase64: Buffer.from(found.description.trim(), 'utf8').toString('base64') })
+    return { schema: 1, fileId: file.id, version: file.version, sha256: file.sha256, sourceUrl: file.sourceUrl,
+      capturedAt: file.capturedAt, truncated: file.truncated }
+  }
+  await funnel.load()
+  for (const [host, state] of Object.entries(operations.status().hosts)) {
+    if (state.held) await funnel.setDriveHold(host, true)
+  }
   runner.contract = contract
   const claimGateway = createClaimGateway({ contract, runner, funnel, ...extensionClaims, available: () => searchSessionActive })
   await contract.reapExpiredClaims()
@@ -515,6 +522,14 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     if (!match) return send(response, 404, { error: 'Not found.' })
     const [, id, verb] = match
     if (!verb && method === 'GET') return send(response, 200, await contract.call('job.get', { id }))
+    if (verb === 'posting' && method === 'GET') {
+      const snapshot = funnel.get(id).postingSnapshot
+      if (!snapshot?.fileId) return send(response, 404, { error: 'No posting text has been captured for this job.' })
+      const file = await contract.call('file.get', { id: snapshot.fileId })
+      if (file.jobId !== id || file.kind !== 'posting_text') return send(response, 409, { error: 'The posting snapshot does not belong to this job.' })
+      response.setHeader('Content-Disposition', 'inline; filename="posting.txt"')
+      return send(response, 200, Buffer.from(file.contentBase64, 'base64'), 'text/plain; charset=utf-8')
+    }
     if (verb === 'connection' && method === 'GET') {
       const job = funnel.get(id)
       return send(response, 200, { url: job.url, correctedPostingUrl: job.discoveryOverride ?? null, link: job.link,
@@ -573,7 +588,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       if (verb === 'draft') {
         const { key } = await readBody(request)
         requireSearchSession()
-        return send(response, 200, await funnel.draftQuestion(id, key, draft, jobFeedback(id)))
+        return send(response, 200, await funnel.draftQuestion(id, key, draft === draftAnswer ? draftAnswerRecord : draft, jobFeedback(id)))
       }
       if (verb === 'resolve') {
         const { outcome } = await readBody(request)

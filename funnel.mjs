@@ -775,6 +775,7 @@ export class Funnel extends EventEmitter {
       delete job.discoveryWork
       if (job.taskId) await this.tasks.remove(job.taskId).catch(() => {})
       delete job.posting
+      delete job.postingSnapshot
       delete job.connection
       delete job.discoveryOverride
       delete job.discoveryViaChrome
@@ -905,6 +906,11 @@ export class Funnel extends EventEmitter {
       delete job.reviewPages
       delete job.posting
       job.discovery = found
+      if (this.capturePosting && typeof found.description === 'string' && found.description.trim()) {
+        const snapshot = await this.capturePosting(job, found)
+        if (!current()) return job
+        job.postingSnapshot = snapshot
+      }
       if (continueInChrome && browser && found.questions?.length && !found.pages?.some((page) => page.truncated)) {
         job.discoveryViaChrome = true
         noteDiscovery(job, 'chrome-session', 'Captured the application after manual review. Future checks for this posting reuse its Chrome tab.')
@@ -1128,10 +1134,27 @@ export class Funnel extends EventEmitter {
     const question = job.discovery?.questions.find((item) => item.key === key)
     if (!canDraftQuestion(question)) throw fail(400, 'Choose a discovered free-text question that can be drafted from experience.')
     if (BUSY.has(job.stage) || job.stage === 'Submitted' || job.attempted) throw fail(409, 'This job is unavailable for drafting.')
+    const context = () => JSON.stringify([job.url, job.title, job.company, job.location, job.resumeId, job.discovery, job.posting, job.kedsterPosting, job.prospectCompany])
+    const original = context()
+    const assertCurrent = () => {
+      if (!this.jobs.includes(job) || context() !== original || BUSY.has(job.stage) || job.stage === 'Submitted' || job.attempted) {
+        throw fail(409, 'The job context changed while this answer was being generated. Review the current posting and draft again.')
+      }
+    }
     const { facts, jobContext } = await this.generationContext(id, priorityFeedback)
+    assertCurrent()
     if (!facts) throw fail(409, 'Add draftingFacts to the profile before requesting a draft.')
-    const answer = await draft(question.label, facts, jobContext)
-    return { answer: typeof answer === 'string' ? answer.trim().slice(0, 5000) : '' }
+    const generated = await draft(question.label, facts, jobContext)
+    assertCurrent()
+    const value = typeof generated === 'string' ? generated : generated?.answer
+    const answer = typeof value === 'string' ? value.trim().slice(0, 5000) : ''
+    if (!answer) return { answer: '' }
+    const model = key => typeof generated?.[key] === 'string' && generated[key].length <= 200 ? generated[key] : null
+    const record = { schema: RECORD_SCHEMA, id: randomUUID(), key, question: question.label, answer,
+      model: model('model'), requestedModel: model('requestedModel'), sourceUrl: job.url, resumeId: job.resumeId ?? null,
+      generatedAt: typeof generated?.generatedAt === 'string' && Number.isFinite(Date.parse(generated.generatedAt)) ? generated.generatedAt : new Date().toISOString() }
+    await this.#set(job, job.stage, job.reason, { drafts: [...(Array.isArray(job.drafts) ? job.drafts : []), record] })
+    return record
   }
 
   async #actions(job, profile) {

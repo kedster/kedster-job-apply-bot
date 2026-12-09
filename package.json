@@ -11,7 +11,7 @@
     "apply": "node --env-file-if-exists=.env apply.mjs",
     "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
+    "test": "node --test demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs backlog-provenance.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
     "test:workflow": "node --test funnel-workflow.test.mjs",
     "test:contract": "node --test contract.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs",
     "test:integration:kedster": "node integration/kedster-chrome.mjs",

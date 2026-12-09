@@ -50,6 +50,10 @@ On Windows, opening an application task or review tab starts the installed Chrom
 
 After manual sign-in, keep the application tab open and choose **Continue in signed-in tab** in the job record. Review and Drive reuse that task's exact tab, including after an app restart. A matching application popup can become the task tab; unrelated popups are ignored. If the saved tab is missing or shows another posting, return to the intended application before continuing. Changing a task URL explicitly leaves the previous tab open and starts a new binding.
 
+Successful discovery saves an immutable posting-text artifact with its source URL, capture time and partial-content flag. Open **Saved posting text** in the job record to read it. Rechecking unchanged content reuses the latest artifact; changed text creates the next version. URL edits clear the current pointer and retain historical files in the contract store.
+
+Generated question-answer drafts are saved separately in the job's `drafts` records with the provider-reported model, requested model alias, source, selected résumé and generation time. A provider that omits its model is recorded as unknown. Generation does not approve or apply an answer; review it before saving. A changed posting or résumé selection invalidates an in-flight draft. Model provenance for generated attachment files remains open.
+
 The queue prepares one application at a time. After preparation, the Chrome tab stays open and the queue advances. Use **Open prepared form** in the task list to return to that tab. Submit on the employer page. The workstation records a visible confirmation when it recognizes it, and the funnel supports manual confirmation if the employer uses a different message.
 
 ### Application traces

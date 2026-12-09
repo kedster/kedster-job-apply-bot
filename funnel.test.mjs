@@ -1186,6 +1186,7 @@ test('clicking tasks switches Chrome tabs while funnel review follows its linked
   const [otherPage] = (await app.runner.browser.pages()).filter((page) => page.url() === other.url)
   assert.equal(await otherPage.evaluate(() => document.cookie), 'session=fixture')
   assert.equal(other.status, 'idle')
+  await otherPage.waitForFunction(() => document.visibilityState === 'visible', { polling: 50 })
   assert.equal(await otherPage.evaluate(() => document.visibilityState), 'visible')
   await ui.bringToFront()
   await ui.click(`[data-task-id="${task.id}"] .title`)

@@ -163,7 +163,7 @@ These were implicit and belong in writing.
 | URL canonicalization | SHIPPED | store-owned per D3 |
 | Duplicate guard, 180d | SHIPPED | `job.dedupe`, `prior_job_id` |
 | Screenshot of posting at capture | STUB | `file.kind = posting_shot` |
-| Posting text snapshot at capture | **OPEN** | `file.kind = posting_text` |
+| Posting text snapshot at capture | SHIPPED 2026-12-08 | Versioned `posting_text` artifacts, source/time/truncation metadata, job-record download; `backlog-provenance.test.mjs`, `funnel-workflow.test.mjs` |
 | CSV of links import | OPEN (implemented and fixture-tested locally) | `POST /api/funnel/import`; `job.create.batch` remains a contract proposal |
 | Email-in address | LATER | `job.create.source = email` |
 | Mobile share sheet / bookmarklet | LATER | same |
@@ -223,7 +223,8 @@ These were implicit and belong in writing.
 | docx output | NEXT | `file.format` |
 | ATS keyword coverage | NEXT | `file.ats_coverage` |
 | ATS parse check | NEXT | `file.ats_parse_ok` |
-| Model version pinned per record | **OPEN** | `file.model`, `answer.model` |
+| Model provenance on generated question-answer drafts | SHIPPED 2026-12-08 | Persisted `job.drafts[]` with provider model, requested alias, source, résumé and generation time; `backlog-provenance.test.mjs` |
+| Model version on generated file records | **OPEN** | `file.model`; artifact-generation integration remains outstanding |
 | Changelog of emphasis | NEXT | `file.changelog` |
 | Tone / length / language variants | LATER | `file.tone`, `file.length`, `file.lang` |
 | Templates, compression, gap narrative, A/B | LATER | `file.template_id`, `file.bytes_after`, `file.narrative_type`, `file.variant_id` |
