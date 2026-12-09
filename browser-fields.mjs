@@ -91,6 +91,10 @@ export async function typeText(page, element, value, signal, { blur = true } = {
 }
 
 const normalizeOption = (label) => label.trim().normalize('NFC').toLowerCase().replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ')
+const normalizeCountry = value => {
+  const normalized = normalizeOption(value)
+  return ['us', 'u.s.', 'usa', 'u.s.a.', 'united states', 'united states of america'].includes(normalized) ? 'us' : normalized
+}
 
 export async function selectAvailableOption(element, value, signal) {
   if (!await mayAutofill(element)) return false
@@ -108,7 +112,7 @@ export async function selectAvailableOption(element, value, signal) {
   }, value)
 }
 
-export async function selectComboboxOption(page, element, query, answers, signal, filterPopup = false) {
+export async function selectComboboxOption(page, element, query, answers, signal, filterPopup = false, country) {
   if (!await mayAutofill(element)) return false
   const url = page.url()
   const control = await element.evaluate((node) => ({ editable: node instanceof HTMLInputElement,
@@ -124,6 +128,7 @@ export async function selectComboboxOption(page, element, query, answers, signal
   }
 
   const wanted = answers.map(normalizeOption)
+  const qualifiedCountry = filterPopup && typeof country === 'string' && country.trim() ? normalizeCountry(country) : null
   let previous = null
   let filtered = false
   for (let attempt = 0; attempt < 24; attempt++) {
@@ -166,7 +171,17 @@ export async function selectComboboxOption(page, element, query, answers, signal
         !node.getClientRects().length ? '' : (node.getAttribute('aria-label') || node.innerText || '').trim()) })))
       const enabled = items.filter((item) => item.label)
       const fingerprint = JSON.stringify(enabled.map(({ label }) => label))
-      const selection = wanted.map((answer) => enabled.filter(({ label }) => normalizeOption(label) === answer)).find((matches) => matches.length)
+      const selection = wanted.map(answer => {
+        const exact = enabled.filter(({ label }) => normalizeOption(label) === answer)
+        if (exact.length) return exact
+        const requested = answer.split(',').map(part => part.trim())
+        if (!qualifiedCountry || requested.length !== 2 || requested.some(part => !part)) return []
+        return enabled.filter(({ label }) => {
+          const parts = label.split(',').map(part => normalizeOption(part))
+          return parts.length >= 3 && parts[0] === requested[0] && parts.at(-2) === requested[1] &&
+            normalizeCountry(parts.at(-1)) === qualifiedCountry
+        })
+      }).find(matches => matches.length)
       if (selection && fingerprint === previous) {
         if (selection.length !== 1) break
         const { option, label } = selection[0]
@@ -185,6 +200,13 @@ export async function selectComboboxOption(page, element, query, answers, signal
         if (page.url() !== url) return false
         const shown = await element.evaluate((node) => {
           if (node.getAttribute('aria-expanded') === 'true') return []
+          if (node.matches('.g-select-control__button') && node.closest('.g-select')) {
+            const visible = child => child.getClientRects().length && getComputedStyle(child).visibility !== 'hidden' && getComputedStyle(child).display !== 'none'
+            const values = [...node.querySelectorAll('.g-select-control__option-text')].filter(visible)
+            if (node.getAttribute('aria-expanded') !== 'false' || values.length !== 1 ||
+                [...node.querySelectorAll('.g-select-control__placeholder')].some(visible)) return []
+            return [values[0].innerText]
+          }
           const surrounding = [node.parentElement, node.parentElement?.parentElement].filter((parent) => parent && !parent.matches('body,form,main'))
           const nearby = surrounding.flatMap((parent) => [...parent.children].filter((child) =>
             !child.contains(node) && !child.matches('[role="listbox"],label') && child.getClientRects().length).map((child) => child.innerText))
@@ -205,11 +227,12 @@ export async function selectComboboxOption(page, element, query, answers, signal
   return false
 }
 
-export function selectDropdownAnswer(page, element, kind, profileKey, value, location, signal) {
+export function selectDropdownAnswer(page, element, kind, profileKey, value, location, signal, country) {
   signal?.throwIfAborted()
   if (kind === 'select') return selectAvailableOption(element, value, signal)
   const qualifiedCity = profileKey === 'city' && typeof location === 'string' && normalizeOption(location.split(',')[0]) === normalizeOption(value)
   const answers = qualifiedCity ? [location, value] : [value]
-  const query = profileKey === 'location' ? value.split(',')[0].trim() : value
-  return selectComboboxOption(page, element, query, answers, signal, ['city', 'location'].includes(profileKey))
+  const isLocation = ['city', 'location'].includes(profileKey)
+  const query = isLocation ? value.split(',')[0].trim() : value
+  return selectComboboxOption(page, element, query, answers, signal, isLocation, country)
 }

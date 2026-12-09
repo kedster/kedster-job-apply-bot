@@ -105,7 +105,7 @@ export async function fillApplication(page, job, profile, profilePath, draft = d
         continue
       }
       if (['select', 'combobox'].includes(kind) && ['select', 'combobox', 'text', undefined].includes(field.kind)) {
-        const selected = await selectDropdownAnswer(page, element, kind, field.profileKey, value, profile.values?.location, signal)
+        const selected = await selectDropdownAnswer(page, element, kind, field.profileKey, value, profile.values?.location, signal, profile.values?.country)
         onField(selected ? 'Selected and verified option' : 'Option needs manual review', field.selector)
         if (!selected) pending.push(`Choose or verify a dropdown option for ${field.label ?? field.question ?? field.profileKey}`)
         continue

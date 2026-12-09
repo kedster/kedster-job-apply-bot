@@ -178,14 +178,20 @@ export async function inspectPage(page) {
         entry.shadowPath = entry.selector.split(' >>>> ').slice(0, -1)
         entry.required = Boolean(node.required || node.getAttribute('aria-required') === 'true' ||
           (entry.form !== null && /(?:[*]\s*$|\(required\)\s*$)/i.test(entry.label)))
-        entry.missing = node.required ? Boolean(node.validity?.valueMissing) : null
+        const gravitySelect = customField && role === 'combobox' && tag === 'button' &&
+          node.matches('.g-select-control__button') && Boolean(node.closest('.g-select'))
+        const selectedOptions = gravitySelect ? [...node.querySelectorAll('.g-select-control__option-text')].filter(visible) : []
+        const placeholders = gravitySelect ? [...node.querySelectorAll('.g-select-control__placeholder')].filter(visible) : []
+        const gravitySelected = Boolean(selectedOptions.length === 1 && selectedOptions[0].textContent.trim() &&
+          node.getAttribute('aria-expanded') === 'false' && placeholders.length === 0)
+        entry.missing = gravitySelect ? entry.required && !gravitySelected : node.required ? Boolean(node.validity?.valueMissing) : null
         entry.invalid = Boolean((node.validity && !node.validity.valid) ||
-          ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid')))
+          ['true', 'grammar', 'spelling'].includes(node.getAttribute('aria-invalid')) || gravitySelect && entry.required && !gravitySelected)
         const radioGroup = type === 'radio' && node.name
           ? [...(node.form?.elements ?? node.getRootNode().querySelectorAll('input[type="radio"]'))]
             .filter((other) => other.type === 'radio' && other.name === node.name && other.form === node.form)
           : [node]
-        entry.filled = customField ? null : type === 'radio' ? radioGroup.some((radio) => radio.checked)
+        entry.filled = gravitySelect ? gravitySelected : customField ? null : type === 'radio' ? radioGroup.some((radio) => radio.checked)
           : type === 'checkbox' ? Boolean(node.checked)
           : type === 'file' ? Boolean(node.files?.length)
             : Boolean(String(node.value ?? '').trim())

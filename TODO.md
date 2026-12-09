@@ -80,6 +80,10 @@ All four missing contract handlers now exist: `job.list` filters/paginates; `job
 | D3 | RESOLVED: the store owns canonicalization and dedupe; UI and contract writes use the same Funnel store implementation. | `funnel.mjs`, `workstation-contract.mjs` |
 | D4 | Two different things are called a claim: tab claims (`claim.acquire`) and pacing slots (`ApplicationPacer.claim`). Rename pacing to `pacing.reserve` / `pacing.release`. | `pacing.mjs` |
 
+### D1 implementation progress — 2026-12-09
+
+Country-qualified city-picker matching and committed Gravity control validation are implemented. Eight isolated Chrome checks cover ambiguity, failed read-back, inline labels, cancellation, assisted filling and discovery → Queue → T1 Drive without submitting. The archived Nebius task still needs live review and has other required fields outstanding; D1 live acceptance and G2/G3 remain OPEN. See [verification and reusable checks](docs/verification/2026-12-09-location-picker.md).
+
 ---
 
 ## Contract v1 — corrections

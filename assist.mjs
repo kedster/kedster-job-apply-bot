@@ -156,7 +156,7 @@ export async function assistFill(page, profile, profilePath, planner = planField
         await element.uploadFile(path)
         await onField('Attached file', mapping.key, { path, profileKey: mapping.key })
       } else if (['select', 'combobox'].includes(type)) {
-        const selected = await selectDropdownAnswer(page, element, type, mapping.key, value, profile.values?.location, signal)
+        const selected = await selectDropdownAnswer(page, element, type, mapping.key, value, profile.values?.location, signal, profile.values?.country)
         onField(selected ? 'Selected and verified option' : 'Option needs manual review', mapping.key)
         if (!selected) pending.push(`Choose or verify a dropdown option for ${info.labels[0] ?? mapping.key}`)
       } else {
