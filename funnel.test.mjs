@@ -14,7 +14,24 @@ import { createApp } from './server.mjs'
 import { ChromeTabs, chromeTargetId } from './chrome.mjs'
 import { configuredDiscoveryProxies, createConnectionStrategy, searchPublicPosting } from './connection-strategy.mjs'
 import { TaskStore } from './tasks.mjs'
+import { ResumeLibrary } from './resume-library.mjs'
 import { fillApplication } from './apply.mjs'
+
+test('management résumé defaults use role evidence and preserve explicit overrides', () => {
+  const library = new ResumeLibrary('/tmp/synthetic-profile.json')
+  const profile = { values: { resume: 'private/general.pdf' }, resumes: [
+    { id: 'general', label: 'General', path: 'private/general.pdf' },
+    { id: 'it-manager', label: 'IT Manager', path: 'private/manager.docx', defaultRole: 'management' }
+  ] }
+  assert.equal(library.selection(profile, '', 'Senior Manager IT').id, 'it-manager')
+  assert.equal(library.selection(profile, '', 'Director of Enterprise Systems').id, 'it-manager')
+  assert.equal(library.selection(profile, '', 'Platform Support Operations Manager', 'Track: IT manager jobs (search list)').id, 'it-manager')
+  assert.equal(library.selection(profile, '', 'Account Manager').id, 'general')
+  assert.equal(library.selection(profile, '', 'IT Account Manager').id, 'general')
+  assert.equal(library.selection(profile, '', 'Product Manager').id, 'general')
+  assert.equal(library.selection(profile, '', 'Solution Architect', 'Track: Architect/Principal').id, 'general')
+  assert.equal(library.selection(profile, 'general', 'Director of IT').id, 'general')
+})
 
 test('board posting URLs use one key across CSV and Kedster imports', () => {
   const cases = [

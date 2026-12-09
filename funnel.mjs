@@ -573,7 +573,7 @@ export class Funnel extends EventEmitter {
   }
 
   #profileForJob(job, profile) {
-    const variant = this.resumeLibrary.selection(profile, job.resumeId, job.title)
+    const variant = this.resumeLibrary.selection(profile, job.resumeId, job.title, job.notes)
     if (job.resumeId && !variant) throw new Error('The selected resume is no longer in the profile. Choose another resume.')
     return variant ? { ...profile, answerResumeId: variant.id, values: { ...profile.values, resume: variant.path } } : profile
   }
@@ -587,7 +587,7 @@ export class Funnel extends EventEmitter {
     }
   }
 
-  resumeOptions(title) { return this.resumeLibrary.list(title) }
+  resumeOptions(title, notes) { return this.resumeLibrary.list(title, notes) }
 
   async saveResume(id, input) {
     const item = await this.resumeLibrary.change(id, input)
@@ -772,7 +772,7 @@ export class Funnel extends EventEmitter {
     const companyChanged = fields.company !== undefined && fields.company.toLowerCase() !== job.company?.toLowerCase()
     const locationChanged = fields.location !== undefined && fields.location.toLowerCase() !== job.location?.toLowerCase()
     if (!urlChanged && fields.resumeId !== undefined && fields.resumeId !== (job.resumeId ?? '')) {
-      const original = this.resumeLibrary.selection(await this.resumeLibrary.readProfile(), job.resumeId, job.title)
+      const original = this.resumeLibrary.selection(await this.resumeLibrary.readProfile(), job.resumeId, job.title, job.notes)
       const profile = { answerResumeId: original?.id }
       for (const question of job.discovery?.questions ?? []) {
         const scoped = careerAnswerKey(profile, question)
@@ -1113,7 +1113,7 @@ export class Funnel extends EventEmitter {
     if (reusedKeys.size) {
       for (const other of this.jobs) {
         if (other === job || !other.discovery) continue
-        const variant = this.resumeLibrary.selection(profile, other.resumeId, other.title)
+        const variant = this.resumeLibrary.selection(profile, other.resumeId, other.title, other.notes)
         const otherProfile = { answerResumeId: variant?.id }
         if (other.discovery.questions.some((question) => reusedKeys.has(reusableAnswer(other, question, otherProfile)?.key))) {
           await this.recheck(other.id)
@@ -1133,7 +1133,7 @@ export class Funnel extends EventEmitter {
   async generationContext(id, priorityFeedback = []) {
     const job = this.get(id)
     const profile = await this.resumeLibrary.readProfile()
-    return generationContext(job, profile, priorityFeedback, this.resumeLibrary.selection(profile, job.resumeId, job.title))
+    return generationContext(job, profile, priorityFeedback, this.resumeLibrary.selection(profile, job.resumeId, job.title, job.notes))
   }
 
   async saveProspectCompany(id, record) {

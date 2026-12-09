@@ -847,6 +847,7 @@ async function loadFeedback(id) {
 /* ---------- Job Funnel ---------- */
 let funnel = { jobs: [], stages: [], maxRun: 1000 }
 let resumeOptions = []
+const resumeForJob = new Map()
 let stageFilter = null, locationFilter = '', resumeTypeFilter = '', mode = 'list', preview = null, csvSource = ''
 let searchInput = null, searchResults = null
 const picked = new Set(), open = new Set()
@@ -872,6 +873,13 @@ async function loadFunnel() {
   funnel = state
   $('f-kedster').hidden = !state.kedsterConfigured
   resumeOptions = resumes
+  resumeForJob.clear()
+  await Promise.all([...open].map(async (id) => {
+    const job = funnel.jobs.find((item) => item.id === id)
+    if (!job) return
+    const query = new URLSearchParams({ title: job.title || '', notes: job.notes || '' })
+    resumeForJob.set(id, await fcall(`${resumeEndpoint}?${query}`))
+  }))
   renderFunnel()
 }
 
@@ -1026,7 +1034,15 @@ function renderJob(job) {
   box.onchange = () => { box.checked ? picked.add(job.id) : picked.delete(job.id); renderFunnel() }
   const link = job.link ? el('span', { className: 'badge', textContent: LINK_LABEL[job.link.status] || job.link.status, title: job.link.detail || '' }) : ''
   const toggle = el('button', { textContent: expanded ? 'Hide' : 'Details', ariaExpanded: String(expanded) })
-  toggle.onclick = () => { expanded ? open.delete(job.id) : open.add(job.id); renderFunnel() }
+  toggle.onclick = fact(async () => {
+    if (expanded) open.delete(job.id)
+    else {
+      open.add(job.id)
+      const query = new URLSearchParams({ title: job.title || '', notes: job.notes || '' })
+      resumeForJob.set(job.id, await fcall(`${resumeEndpoint}?${query}`))
+    }
+    renderFunnel()
+  })
   const title = [job.company, job.title].filter(Boolean).join(' - ') || job.url
   card.append(el('div', { className: 'head' }, box,
     el('span', { className: 't', textContent: title, title }),
@@ -1140,10 +1156,10 @@ function jobDetails(job) {
     grid.append(el('label', { className: 'q' }, el('span', { textContent: label }), fields[k]))
   }
   let resume = null
-  const selectableResumes = resumeOptions.filter((option) => !option.archived || option.id === job.resumeId)
+  const selectableResumes = (resumeForJob.get(job.id) ?? resumeOptions).filter((option) => !option.archived || option.id === job.resumeId)
   if (selectableResumes.length || job.resumeId) {
     resume = el('select', { ariaLabel: 'Resume', disabled: busy || job.stage === 'Submitted' || job.attempted })
-    const defaultResume = selectableResumes.find((item) => item.isDefault)
+    const defaultResume = selectableResumes.find((item) => item.recommended)
     resume.append(el('option', { value: '', textContent: defaultResume ? `Default: ${defaultResume.label}` : 'Default profile résumé' }))
     const matches = selectableResumes.filter((option) => !option.archived && option.titleKeywords.some((word) => (job.title || '').toLowerCase().includes(word.toLowerCase())))
     for (const option of selectableResumes) {

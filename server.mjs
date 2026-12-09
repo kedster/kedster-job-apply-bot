@@ -436,7 +436,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     }
     const drive = path.match(/^\/api\/funnel\/jobs\/([0-9a-f-]{36})\/drive(?:\/([a-z-]+))?$/)
     if (drive && method === 'POST') return send(response, 200, await driveRoute(drive[1], drive[2]))
-    if (method === 'GET' && path === '/api/funnel/resumes') return send(response, 200, await funnel.resumeOptions(searchParams.get('title')?.slice(0, 300)))
+    if (method === 'GET' && path === '/api/funnel/resumes') return send(response, 200, await funnel.resumeOptions(searchParams.get('title')?.slice(0, 300), searchParams.get('notes')?.slice(0, 2000)))
     if (method === 'POST' && path === '/api/funnel/resumes') return send(response, 201, await funnel.saveResume(null, await readBody(request, MAX_RESUME_BODY)))
     const resume = path.match(/^\/api\/funnel\/resumes\/([a-z0-9_-]{1,80})(?:\/(file|source))?$/i)
     if (resume) {

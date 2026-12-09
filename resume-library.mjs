@@ -47,7 +47,21 @@ function titleMatch(item, title) {
   }, 0)
 }
 
-function recommend(items, title, isDefault) {
+export function managementRole(title = '', notes = '') {
+  const track = String(notes).match(/(?:^|\|)\s*Track:\s*([^|]+)/i)?.[1]?.trim() ?? ''
+  if (track) return /^(?:it manager jobs|director|management)\b/i.test(track)
+  const name = String(title)
+  if (/\b(?:director|chief information officer|chief technology officer|cio|cto|vice president|vp)\b/i.test(name)) return true
+  if (/\b(?:account|product|sales|customer success|project|program) manager\b/i.test(name)) return false
+  const technical = '(?:IT|information technology|technology|infrastructure|systems?|network|platform|engineering|service desk|security|enterprise applications|ERP|cloud|devops)'
+  return new RegExp(`\\b${technical}\\b.{0,60}\\bmanager\\b|\\bmanager\\b.{0,60}\\b${technical}\\b`, 'i').test(name)
+}
+
+function recommend(items, title, isDefault, notes = '') {
+  if (managementRole(title, notes)) {
+    const management = items.find((item) => item.defaultRole === 'management')
+    if (management) return management
+  }
   const highest = Math.max(0, ...items.map((item) => item.priority ?? 0))
   if (!highest) return items.find(isDefault)
   const preferred = items.filter((item) => item.priority === highest)
@@ -95,10 +109,10 @@ export class ResumeLibrary {
     return typeof path === 'string' && Boolean(path) && resolve(this.root, path) === resolve(this.root, item.path)
   }
 
-  selection(profile, id, title = '') {
+  selection(profile, id, title = '', notes = '') {
     const items = resumeVariants(profile)
     if (id) return items.find((item) => item.id === id)
-    return recommend(items.filter((item) => !item.archived), title, (item) => this.#isDefault(profile, item))
+    return recommend(items.filter((item) => !item.archived), title, (item) => this.#isDefault(profile, item), notes)
   }
 
   async #describe(profile, item) {
@@ -108,14 +122,14 @@ export class ResumeLibrary {
     })
     return { id: item.id, label: item.label, titleKeywords: item.titleKeywords ?? [], draftingFacts: item.draftingFacts ?? '',
       filename: basename(item.path), sourceFilename: item.sourcePath ? basename(item.sourcePath) : null,
-      version: item.version ?? 1, priority: item.priority ?? 0, archived: item.archived === true,
+      version: item.version ?? 1, priority: item.priority ?? 0, defaultRole: item.defaultRole ?? null, archived: item.archived === true,
       isDefault: !item.archived && this.#isDefault(profile, item), available: Boolean(info?.isFile()) }
   }
 
-  async list(title = '') {
+  async list(title = '', notes = '') {
     const profile = await this.readProfile()
     const items = await Promise.all(resumeVariants(profile).map((item) => this.#describe(profile, item)))
-    const preferred = recommend(items.filter((item) => !item.archived && item.available), title, (item) => item.isDefault)
+    const preferred = recommend(items.filter((item) => !item.archived && item.available), title, (item) => item.isDefault, notes)
     return items.map((item) => ({ ...item, recommended: item === preferred, matched: titleMatch(item, title) > 0 }))
       .sort((a, b) => Number(b.recommended) - Number(a.recommended) || b.priority - a.priority)
   }
