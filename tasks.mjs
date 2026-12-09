@@ -117,6 +117,11 @@ export class TaskStore extends EventEmitter {
           attention: needsReview ? 'The session ended while this application needed your review. Check the original Chrome tab.' :
             'The session ended. Choose Drive to continue from the last completed step.' })
         for (const action of task.actions) if (action.status === 'running') action.status = 'pending'
+      } else if (task.status === 'awaiting_approval' && task.handoffHistory?.at(-1)?.kind === 'account') {
+        changed = true
+        task.status = 'operator_filled'
+        task.attention = 'Account creation was interrupted. Review the original Chrome tab and resolve the outcome before retrying.'
+        for (const action of task.actions) if (action.status === 'running') action.status = 'pending'
       } else if (task.status === 'running' || task.status === 'awaiting_approval') {
         changed = true
         if (task.submitAttempted) {

@@ -9,9 +9,10 @@ export const CONTRACT_SCHEMA = RECORD_SCHEMA
 const LEASE_MS = 90_000
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const record = (fields) => ({ schema: CONTRACT_SCHEMA, ...fields })
+const sharedJob = job => record({ ...structuredClone(job), submitted_at: job.submittedAt ?? null })
 const empty = () => record({ claims: [], notifications: [], flagReads: [], files: [] })
 const MAX_FILE = 12 * 1024 * 1024
-const FILE_KINDS = new Set(['resume', 'cover_letter', 'posting_text', 'posting_shot', 'submit_shot', 'resume_txt', 'attachment'])
+const FILE_KINDS = new Set(['resume', 'cover_letter', 'answer_draft', 'posting_text', 'posting_shot', 'submit_shot', 'resume_txt', 'attachment'])
 
 async function readJson(path, fallback) {
   if (!path) return fallback
@@ -157,9 +158,10 @@ export class WorkstationContract {
       case 'job.canonicalize':
         return record({ url: urlKey(assertHttpUrl(input.url)) })
       case 'job.create':
-        return this.funnel.create(input, { review: options.review ?? false, link: options.link ?? null })
+        if (input.submitted_at !== undefined || input.submittedAt !== undefined) throw fail(400, 'Submission history is read-only.')
+        return sharedJob(await this.funnel.create(input, { review: options.review ?? false, link: options.link ?? null }))
       case 'job.get':
-        return record(this.funnel.get(required(input.id, 'job id')))
+        return sharedJob(this.funnel.get(required(input.id, 'job id')))
       case 'job.list': {
         const { offset = 0, limit = 50, state, search = '' } = input
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100 ||
@@ -169,7 +171,7 @@ export class WorkstationContract {
         const needle = search.trim().toLowerCase()
         const jobs = this.funnel.list().filter(job => (!state || job.stage === state) &&
           (!needle || [job.title, job.company, job.url].some(value => String(value ?? '').toLowerCase().includes(needle))))
-        return record({ jobs: structuredClone(jobs.slice(offset, offset + limit)), total: jobs.length, offset, limit,
+        return record({ jobs: jobs.slice(offset, offset + limit).map(sharedJob), total: jobs.length, offset, limit,
           nextOffset: offset + limit < jobs.length ? offset + limit : null })
       }
       case 'job.update': {
@@ -178,23 +180,29 @@ export class WorkstationContract {
         const allowed = new Set(['url', 'title', 'company', 'location', 'notes', 'sourceLabel', 'resumeId', 'successSelector'])
         if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length ||
             Object.keys(patch).some(key => !allowed.has(key))) throw fail(400, 'Use editable job fields; state and submission history are managed separately.')
-        return record(await this.funnel.update(id, patch))
+        return sharedJob(await this.funnel.update(id, patch))
       }
       case 'job.state': {
         const id = required(input.id, 'job id')
+        if (input.submitted_at !== undefined || input.submittedAt !== undefined) throw fail(400, 'Submission history is read-only.')
         if (options.funnelDrive && input.state !== undefined) {
           if (input.state !== 'Queued') throw fail(400, 'The supported job transition is Queued.')
           const job = await this.funnel.queueDrive(id)
-          return record({ id, state: job.stage, reason: job.reason, taskId: job.taskId })
+          return record({ id, state: job.stage, reason: job.reason, taskId: job.taskId, submitted_at: job.submittedAt ?? null })
         }
         const job = this.funnel.get(id)
-        return record({ id: job.id, state: job.stage, reason: job.reason })
+        return record({ id: job.id, state: job.stage, reason: job.reason, submitted_at: job.submittedAt ?? null })
       }
       case 'file.put': {
         const jobId = required(input.jobId, 'job id')
         const kind = required(input.kind, 'file kind')
         if (!FILE_KINDS.has(kind)) throw fail(400, 'Unsupported file kind.')
         const reused = input.reused_from === undefined ? null : required(input.reused_from, 'reused file id')
+        const provenance = { model: input.model ?? null, requestedModel: input.requestedModel ?? null, generatedAt: input.generatedAt ?? null }
+        if ([provenance.model, provenance.requestedModel].some(value => value !== null && (typeof value !== 'string' || !value.trim() || value.length > 200)) ||
+            provenance.generatedAt !== null && (typeof provenance.generatedAt !== 'string' || !Number.isFinite(Date.parse(provenance.generatedAt))) ||
+            (provenance.model !== null || provenance.requestedModel !== null) && provenance.generatedAt === null ||
+            reused && Object.values(provenance).some(value => value !== null)) throw fail(400, 'Use valid generated-file provenance; reuse keeps the original model and timestamp.')
         let posting
         if (kind === 'posting_text') {
           this.funnel.get(jobId)
@@ -218,12 +226,13 @@ export class WorkstationContract {
             const original = this.#resolvedFile(data.files, reused)
             if (original.kind !== kind) throw fail(409, 'A reuse pointer must reference the same file kind.')
             stored = { name: original.name, bytes: original.bytes, sha256: original.sha256 }
+            for (const key of Object.keys(provenance)) provenance[key] = original[key] ?? null
           }
           const previous = posting && data.files.filter(file => file.jobId === jobId && file.kind === kind)
           const latest = previous?.at(-1)
           if (latest && latest.sha256 === stored.sha256 && latest.sourceUrl === posting.sourceUrl && latest.truncated === posting.truncated) return latest
           const version = previous ? Math.max(0, ...previous.map(file => file.version)) + 1 : 1
-          const file = record({ id: randomUUID(), jobId, kind, ...stored, ...posting, reused_from: reused, version, timestamp: timestamp() })
+          const file = record({ id: randomUUID(), jobId, kind, ...stored, ...posting, ...provenance, reused_from: reused, version, timestamp: timestamp() })
           data.files.push(file)
           return file
         })

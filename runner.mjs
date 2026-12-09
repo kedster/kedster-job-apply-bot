@@ -193,7 +193,7 @@ export class Runner extends EventEmitter {
       const queued = this.store.list().filter((candidate) => candidate.status === 'queued' && !candidate.driveOnly)
       const task = queued.find((candidate) => this.parked.has(candidate.id)) ?? queued[0]
       if (!task) break
-      const next = this.parked.has(task.id) ? null : await this.pacer.claim().catch((error) => {
+      const next = this.parked.has(task.id) ? null : await this.pacer.reserve().catch((error) => {
         this.log(`Pacing history could not be saved. Queue paused. ${error.message}`, 'error')
         this.pause()
         return null
@@ -240,7 +240,7 @@ export class Runner extends EventEmitter {
 
   async #runDrive(task, control) {
     try {
-      const next = task.driveStartedAt ? null : await this.pacer.claim()
+      const next = task.driveStartedAt ? null : await this.pacer.reserve()
       if (control.command) return
       if (next) {
         const attention = `Hourly application limit reached. Choose Drive after ${new Date(next).toLocaleTimeString()}.`
@@ -1299,6 +1299,23 @@ export class Runner extends EventEmitter {
   async reject(id) {
     if (!this.parked.has(id)) throw Object.assign(new Error('Task is not waiting for your input.'), { status: 409 })
     await this.stop(id)
+  }
+
+  async parkTask(id) {
+    const task = this.store.get(id)
+    if (task.driveOnly) return this.parkDrive(id)
+    const handoff = this.parked.get(id)
+    if (task.status !== 'awaiting_approval' || !handoff || task.confirmed || task.submitAttempted) {
+      throw fail(409, 'Park a task that is waiting for human input before submission.')
+    }
+    await this.store.setStatus(task, 'operator_filled', { attention: 'Parked for manual review. Check the original Chrome tab and resolve the outcome before retrying.' })
+    clearTimeout(handoff.timer)
+    this.parked.delete(id)
+    await this.login?.end(id)
+    this.login?.release(id)
+    await this.recorder?.outcome(id, 'abandoned')
+    this.#emitState()
+    return task
   }
 
   pauseTask(id) {

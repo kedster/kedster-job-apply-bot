@@ -1,0 +1,17 @@
+# Operational readiness checkpoint — 2026-12-09
+
+Implementation checkpoint, not pilot acceptance. G2/G3 remain OPEN. The user confirmed automated signup and IMAP retrieval must also be implemented before workflow mapping and pilot testing; that work follows [the signup/mail plan](../superpowers/plans/2026-12-09-signup-mail-automation.md).
+
+The approved Funnel board layout is unchanged. Account-required jobs share the existing human-input column with an explicit Needs Account badge; both legacy and managed Drive sessions have working Resume and Park. Browser tests exercise the visible controls, same-tab continuity, queue/writer rejection and cached-session recovery. Basic interrupted signup requires outcome review, not an automatic retry.
+
+The shared contract projects immutable `submitted_at` from the store's existing first-write `submittedAt`. Creation/update/state reject client timestamp writes, and job results are clones. Generated answer drafts now produce downloadable file records with model/alias/time provenance, preserved on byte reuse. Uploaded files do not acquire invented generation metadata. The hourly pacer uses `reserve()`; real starts are never refunded.
+
+Guarded restart now snapshots the stopped app before starting it again. Backup failure is reported after bringing the app back up. AES-GCM/Windows DPAPI archives include stores, profile, declared résumé/source dependencies, private facts, configuration and traces; they exclude Chrome profile, caches and prior archives. Offline CLI requires the actual port and reserves it after verifying connection refusal. Restore validates authentication, paths and hashes, stages privately and publishes a complete new directory. Ancestor junctions, overwrites and missing declared dependencies are rejected. Retention is bound to source-checkout identity and preserves archives belonging to another checkout in a shared destination. Read [recovery commands and limits](../../README.md#local-recovery-snapshots).
+
+## Evidence
+
+An initial isolated baseline exposed a test depending on the workstation's real `profile.json`; its fixture now creates a fictional temporary profile. No production profile or applicant values were copied into tests. Review found backup omission/path/retention/atomicity/offline-detection issues and three basic account UI defects; regressions reproduced the important gaps before the fixes. The source-directory/foreign-project retention checks also verify their final protected behavior. No test was deleted.
+
+Final checkpoint `npm test`: **183 passed, 0 failed, 0 skipped**, approximately 129 seconds. Counts: demo 2, tasks 38, funnel 35, collector 7, contract 17, login 2, workstation-imports 3, workstation-ops 8, funnel-drive 14, funnel-workflow 1, backlog-provenance 3, location-picker 8, account-handoff 5, backup 14, manual-confirmation 10, claim-gateway 9, extension-runtime 3, extension-migration 2, deployment 2. Full log is ignored `data/readiness-reviewed-suite.log` in the primary checkout. Windows-only recovery tests skip on other platforms. `git diff --check` passed.
+
+All browser checks run headlessly against fictional local forms. Mailbox credentials and real account/application actions were not used. Actual deployment, encrypted live-store restore validation and the final signup/mail suite remain pending this checkpoint; this document does not claim the current live build contains these changes yet.

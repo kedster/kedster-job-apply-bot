@@ -326,7 +326,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     let outcome, reason, verified = false
     if (task.confirmed) { outcome = 'submitted'; verified = true }
     else if (job.stage === 'Blocked') { outcome = 'blocked'; reason = 'posting_gone' }
-    else if (job.stage === 'Needs Human' && !['operator-pause', 'session'].includes(handoff?.kind)) {
+    else if (['Needs Human', 'Needs Account'].includes(job.stage) && !['operator-pause', 'session'].includes(handoff?.kind)) {
       outcome = 'escalated'; reason = handoff?.kind ?? 'needs_human'
     } else if (task.status === 'failed') { outcome = 'failed'; reason = task.actions.find((a) => a.status === 'failed')?.type ?? 'runtime' }
     else if (task.status === 'cancelled' && job.stage === 'Needs Review') { outcome = 'parked'; reason = 'operator' }
@@ -358,6 +358,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
         const host = applicationHost(job)
         if (claimed.has(id)) throw driveError(`Already claimed by ${claimed.get(id)}.`)
         if (job.stage === 'Needs Human') throw driveError('Currently escalated.')
+        if (job.stage === 'Needs Account') throw driveError('Account creation is waiting in the original Chrome tab.')
         if (funnel.driveHolds().includes(host) || operations.host(host).held) throw driveError(`Host breaker tripped for ${host}.`)
         if (bulk && Number(operations.host(host).tier) === 0) throw driveError(`Host ${host} is at T0 Observe.`)
         if (job.stage !== 'Ready') throw driveError(`Job is ${job.stage}, not Ready.`)
@@ -522,6 +523,15 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     if (!match) return send(response, 404, { error: 'Not found.' })
     const [, id, verb] = match
     if (!verb && method === 'GET') return send(response, 200, await contract.call('job.get', { id }))
+    if (verb === 'draft-file' && method === 'GET') {
+      const draftId = new URL(request.url, 'http://localhost').searchParams.get('draft')
+      const draft = funnel.get(id).drafts?.find(item => item.id === draftId)
+      if (!draft?.fileId) return send(response, 404, { error: 'No saved artifact exists for this draft.' })
+      const file = await contract.call('file.get', { id: draft.fileId })
+      if (file.jobId !== id || file.kind !== 'answer_draft') return send(response, 409, { error: 'The draft artifact does not belong to this job.' })
+      response.setHeader('Content-Disposition', 'attachment; filename="answer-draft.txt"')
+      return send(response, 200, Buffer.from(file.contentBase64, 'base64'), 'text/plain; charset=utf-8')
+    }
     if (verb === 'confirmation' && method === 'GET') {
       const job = funnel.get(id)
       if (!job.manualConfirmation) return send(response, 404, { error: 'No manual submission confirmation has been recorded for this job.' })
@@ -596,7 +606,10 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       if (verb === 'draft') {
         const { key } = await readBody(request)
         requireSearchSession()
-        return send(response, 200, await funnel.draftQuestion(id, key, draft === draftAnswer ? draftAnswerRecord : draft, jobFeedback(id)))
+        return send(response, 200, await funnel.draftQuestion(id, key, draft === draftAnswer ? draftAnswerRecord : draft, jobFeedback(id), record =>
+          contract.call('file.put', { jobId: id, kind: 'answer_draft', name: `draft-${record.id}.txt`,
+            contentBase64: Buffer.from(`${record.question}\n\n${record.answer}\n`).toString('base64'),
+            model: record.model, requestedModel: record.requestedModel, generatedAt: record.generatedAt })))
       }
       if (verb === 'resolve') {
         const { outcome, evidence } = await readBody(request)
@@ -827,6 +840,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
           await runner.stop(id)
           return send(response, 200, store.get(id))
         }
+        if (verb === 'park') return send(response, 200, await runner.parkTask(id))
         if (verb === 'pause') return send(response, 202, runner.pauseTask(id))
         if (verb === 'manual-step') {
           const { message } = await readBody(request)

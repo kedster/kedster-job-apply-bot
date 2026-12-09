@@ -14,6 +14,63 @@ import { Recorder } from './recorder.mjs'
 import { createApp } from './server.mjs'
 import { selectAvailableOption } from './browser-fields.mjs'
 
+test('shared creation rejects submission history and does not return a mutable store record', async () => {
+  const funnel = new Funnel({ tasks: new TaskStore() })
+  const contract = new WorkstationContract({ funnel })
+  for (const key of ['submittedAt', 'submitted_at']) await assert.rejects(contract.call('job.create', { url: 'https://jobs.example/forged-' + key, [key]: '2030-01-01T00:00:00Z' }), { status: 400 })
+  const result = await contract.call('job.create', { url: 'https://jobs.example/immutable-create' })
+  result.submittedAt = '2030-01-01T00:00:00Z'; result.answers.forged = 'do not store'
+  const read = await contract.call('job.get', { id: result.id })
+  assert.equal(read.submitted_at, null)
+  assert.equal(read.answers.forged, undefined)
+})
+
+test('shared submission timestamp is immutable across transitions and reload', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'contract-submitted-at-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const options = { file: join(dir, 'funnel.json'), tasks: new TaskStore() }
+  const funnel = new Funnel(options)
+  const contract = new WorkstationContract({ funnel })
+  const job = await funnel.create({ url: 'https://www.linkedin.com/jobs/view/1234567890' }, { review: false })
+  assert.equal((await contract.call('job.get', { id: job.id })).submitted_at, null)
+  await funnel.trackLinkedInApplied(['1234567890'], [])
+  const first = (await contract.call('job.get', { id: job.id })).submitted_at
+  assert.equal(first, job.submittedAt)
+  assert.equal(Number.isFinite(Date.parse(first)), true)
+  await contract.call('job.update', { id: job.id, patch: { notes: 'Reviewed after submission' } })
+  await funnel.trackLinkedInApplied(['1234567890'], [])
+  assert.equal((await contract.call('job.state', { id: job.id })).submitted_at, first)
+  assert.equal((await contract.call('job.list')).jobs[0].submitted_at, first)
+  await assert.rejects(contract.call('job.update', { id: job.id, patch: { submitted_at: '2030-01-01T00:00:00Z' } }), { status: 400 })
+  await assert.rejects(contract.call('job.state', { id: job.id, submitted_at: '2030-01-01T00:00:00Z' }), { status: 400 })
+  const restored = new Funnel(options)
+  await restored.load()
+  assert.equal((await new WorkstationContract({ funnel: restored }).call('job.get', { id: job.id })).submitted_at, first)
+})
+
+test('generated file provenance survives persistence and byte reuse without relabeling uploads', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'contract-generated-file-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const options = { file: join(dir, 'contract.json') }
+  let contract = new WorkstationContract(options)
+  const input = { jobId: 'fixture-job', kind: 'cover_letter', name: 'letter.txt', contentBase64: Buffer.from('Fictional cover letter.').toString('base64'),
+    model: 'provider-model-version', requestedModel: 'requested-alias', generatedAt: '2026-12-09T12:00:00.000Z' }
+  const file = await contract.call('file.put', input)
+  assert.equal(file.model, input.model)
+  assert.equal(file.requestedModel, input.requestedModel)
+  contract = new WorkstationContract(options)
+  const reused = await contract.call('file.put', { jobId: 'other-job', kind: input.kind, reused_from: file.id })
+  assert.equal(reused.model, input.model)
+  assert.equal(reused.generatedAt, input.generatedAt)
+  assert.equal((await contract.call('file.get', { id: reused.id })).model, input.model)
+  await assert.rejects(contract.call('file.put', { ...input, generatedAt: 'yesterday' }), { status: 400 })
+  await assert.rejects(contract.call('file.put', { ...input, model: { invented: true } }), { status: 400 })
+  await assert.rejects(contract.call('file.put', { jobId: 'other-job', kind: input.kind, reused_from: file.id, model: 'rewritten-model' }), { status: 400 })
+  const upload = await contract.call('file.put', { jobId: 'fixture-job', kind: 'resume', name: 'uploaded.pdf', contentBase64: Buffer.from('Uploaded bytes').toString('base64') })
+  assert.equal(upload.model, null)
+  assert.equal(upload.generatedAt, null)
+})
+
 test('job.list filters and paginates without exposing mutable store records', async () => {
   const funnel = new Funnel({ tasks: new TaskStore() })
   const contract = new WorkstationContract({ funnel })
@@ -235,7 +292,7 @@ test('funnel migration preserves historical jobs and answers and is safe to reru
     dedupe: { schema: 1, key: 'https://jobs.example/previous', windowDays: 180 },
     files_used: [{ ...historical.files_used[0], schema: 1 }]
   }
-  assert.deepEqual(await store.call('job.get', { id: historical.id }), migrated)
+  assert.deepEqual(await store.call('job.get', { id: historical.id }), { ...migrated, submitted_at: null })
   assert.equal((await store.call('answer.get', { jobId: historical.id, key: 'website' })).value, historical.answers.website)
   assert.equal((await store.call('answer.get', { jobId: current.id, key: 'website' })).value, answers.website)
   const saved = await readFile(file, 'utf8')

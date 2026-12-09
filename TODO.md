@@ -10,6 +10,8 @@
 
 Statuses, used everywhere below: **SHIPPED** (merged, dated, evidence linked) · **OPEN** (this week, not merged) · **NEXT** (committed after day 5) · **LATER** · **STUB** (reserved field only) · **CUT**.
 
+**Implementation vs acceptance — 2026-12-09.** `IMPLEMENTED` means code and isolated verification exist; it does not close the live G2/G3 release gates. Workflow mapping and pilot testing follow implementation. The user confirmed automated signup, throwaway-password/reset handling and IMAP code retrieval are required before that pilot; the existing manual handoff remains the fallback.
+
 ---
 
 ## Acceptance record
@@ -78,7 +80,7 @@ All four missing contract handlers now exist: `job.list` filters/paginates; `job
 | D1 | Nebius city picker is flagged for manual review. The prepared answer is a plain-text location while the widget is a picker, so the field is not actually ready. Also worth confirming the location is right for a role listed as Remote. | `page-inventory.mjs`, `runner.mjs` |
 | D2 | Dedupe is URL-only. Cross-board dedupe by company + title is NEXT, so the same job from LinkedIn and the company site creates two records today. | `funnel.mjs` |
 | D3 | RESOLVED: the store owns canonicalization and dedupe; UI and contract writes use the same Funnel store implementation. | `funnel.mjs`, `workstation-contract.mjs` |
-| D4 | Two different things are called a claim: tab claims (`claim.acquire`) and pacing slots (`ApplicationPacer.claim`). Rename pacing to `pacing.reserve` / `pacing.release`. | `pacing.mjs` |
+| D4 | IMPLEMENTED: writer leases remain `claim.acquire`; the hourly pacer now uses `reserve()`. A real application start is not refunded, so no unsafe pacing `release()` was introduced. Existing rolling-limit, persistence and concurrency checks cover the rename. | `pacing.mjs`, `tasks.test.mjs` |
 
 ### D1 implementation progress — 2026-12-09
 
@@ -168,7 +170,7 @@ These were implicit and belong in writing.
 | Duplicate guard, 180d | SHIPPED | `job.dedupe`, `prior_job_id` |
 | Screenshot of posting at capture | STUB | `file.kind = posting_shot` |
 | Posting text snapshot at capture | SHIPPED 2026-12-08 | Versioned `posting_text` artifacts, source/time/truncation metadata, job-record download; `backlog-provenance.test.mjs`, `funnel-workflow.test.mjs` |
-| CSV of links import | OPEN (implemented and fixture-tested locally) | `POST /api/funnel/import`; `job.create.batch` remains a contract proposal |
+| CSV of links import | IMPLEMENTED — pilot acceptance pending | `POST /api/funnel/import`; `funnel-workflow.test.mjs`; `job.create.batch` remains a contract proposal |
 | Email-in address | LATER | `job.create.source = email` |
 | Mobile share sheet / bookmarklet | LATER | same |
 | OCR a posting screenshot | LATER | `file.kind = posting_shot` |
@@ -181,12 +183,12 @@ These were implicit and belong in writing.
 | Collector and discovery | SHIPPED | — |
 | Resume discovery after manual sign-in | SHIPPED | job's review tab, discovery history |
 | Cross-board dedupe by company+title | NEXT | `job.fingerprint` |
-| Greenhouse board search | OPEN (implemented and fixture-tested locally) | `POST /api/job-search` |
+| Greenhouse board search | IMPLEMENTED — pilot acceptance pending | `POST /api/job-search`, `funnel.test.mjs` |
 | Lever and Ashby direct board APIs | NEXT | `job.source_board` |
 | RemoteOK, WeWorkRemotely RSS | NEXT | same |
 | Query builder | NEXT | `search_profile` |
 | Scheduler with per-run cap | NEXT | `run` |
-| Auto-import for saved sources | OPEN (implemented and fixture-tested locally) | `workstation-imports.mjs`, `/api/funnel/import-settings` |
+| Auto-import for saved sources | IMPLEMENTED — pilot acceptance pending | `workstation-imports.mjs`, `workstation-imports.test.mjs`, `/api/funnel/import-settings` |
 | Repost and ghost-job detection | NEXT | `job.repost_count`, `job.posted_at` |
 | Job ID mapping across boards | STUB | `job.external_ids[]` |
 | Posting diff between reposts | LATER | `job.snapshot_hashes[]` |
@@ -228,7 +230,7 @@ These were implicit and belong in writing.
 | ATS keyword coverage | NEXT | `file.ats_coverage` |
 | ATS parse check | NEXT | `file.ats_parse_ok` |
 | Model provenance on generated question-answer drafts | SHIPPED 2026-12-08 | Persisted `job.drafts[]` with provider model, requested alias, source, résumé and generation time; `backlog-provenance.test.mjs` |
-| Model version on generated file records | **OPEN** | `file.model`; artifact-generation integration remains outstanding |
+| Model version on current generated draft artifacts | IMPLEMENTED — pilot acceptance pending | `file.model`, `requestedModel`, `generatedAt`; persisted/downloadable `answer_draft` files; `contract.test.mjs`, `backlog-provenance.test.mjs`. External résumé/cover generators must supply provenance when using `file.put`. |
 | Changelog of emphasis | NEXT | `file.changelog` |
 | Tone / length / language variants | LATER | `file.tone`, `file.length`, `file.lang` |
 | Templates, compression, gap narrative, A/B | LATER | `file.template_id`, `file.bytes_after`, `file.narrative_type`, `file.variant_id` |
@@ -286,11 +288,11 @@ These were implicit and belong in writing.
 | --- | --- | --- |
 | CSV source of truth | SHIPPED | — |
 | States incl. HELD, operator_filled | SHIPPED | `app.state` |
-| Needs Human, Blocked, Duplicate, and Drive Held | **OPEN** (implemented and fixture-tested locally) | `app.state` |
-| Needs Account | **OPEN** | `app.state` |
+| Needs Human, Blocked, Duplicate, and Drive Held | IMPLEMENTED — pilot acceptance pending | `funnel-drive.test.mjs`, `workstation-ops.test.mjs` |
+| Needs Account | IMPLEMENTED — pilot acceptance pending | Explicit state; Resume, Park, exact-tab and restart checks in `account-handoff.test.mjs`; existing human-input column preserved |
 | Queue that never idles | SHIPPED | — |
 | Files and versions used | SHIPPED | `app.files_used[]` |
-| Immutable `submitted_at` | **OPEN** (Funnel sets `submittedAt` once; shared contract still needs verification) | `app.submitted_at` |
+| Immutable `submitted_at` | IMPLEMENTED — shared contract verified | Store-owned `submittedAt` projected as read-only `submitted_at` through create/get/list/update/state; clone and forged-write checks in `contract.test.mjs` |
 | Stale warning day 7, next action + due | NEXT | `app.next_action_due` |
 | Screenshot at submit | NEXT | `file.kind = submit_shot` |
 | Rejection reason capture | NEXT | `app.rejection_reason` |
@@ -319,7 +321,7 @@ All LATER, unchanged: company dossier and signals, Glassdoor summary, salary ben
 | MCP contract v1 | SHIPPED | — |
 | schema version on every record | SHIPPED | — |
 | Filesystem storage | SHIPPED | `storage.provider` |
-| Local backups | **OPEN** (was NEXT; one disk holds everything incl. traces) | `backup.at` |
+| Local backups | IMPLEMENTED — deployment/restore check pending | Encrypted, authenticated offline snapshots and atomic restore-to-new-directory; per-project retention; `backup.test.mjs`, `deployment.test.mjs` |
 | Drive provider | NEXT | `storage.provider` |
 | Migration runner | NEXT | `migration` |
 | Audit log | NEXT | `event` |
@@ -334,8 +336,8 @@ All LATER, unchanged: company dossier and signals, Glassdoor summary, salary ben
 | Takeover shortcut | SHIPPED | — |
 | Popup queue | NEXT | — |
 | One-line status per job | NEXT | — |
-| Funnel import and Data & API screens | OPEN (implemented and browser-verified locally) | `public/funnel.html` |
-| Connected Drive and Glance | OPEN (implemented and browser-verified locally) | `WORKSTATION-SPEC.md`, `public/funnel.html` |
+| Funnel import and Data & API screens | IMPLEMENTED — pilot acceptance pending | `public/funnel.html`, `funnel-workflow.test.mjs` |
+| Connected Drive and Glance | IMPLEMENTED — pilot acceptance pending | `WORKSTATION-SPEC.md`, `funnel-workflow.test.mjs`; layout preserved |
 | Flag inspector with resolved values | NEXT | — |
 | Quiet hours | NEXT | `schedule.quiet` |
 

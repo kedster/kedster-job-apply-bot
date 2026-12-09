@@ -12,6 +12,7 @@ $nodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source
 $baseUrl = "http://127.0.0.1:$Port"
 $listener = Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue
 $existingProcess = $null
+$backupFailure = $null
 if ($listener) {
     $api = Invoke-RestMethod "$baseUrl/api" -TimeoutSec 5
     if ($api.name -ne 'job-apply-bot workstation API') { throw "Port $Port belongs to another application." }
@@ -47,6 +48,16 @@ if ($existingProcess) {
         throw 'The app listener changed; restart cancelled.'
     }
     Stop-Process -Id $existingProcess.ProcessId -ErrorAction Stop
+    try {
+        Push-Location -LiteralPath $projectRoot
+        try {
+            & $nodeExecutable --env-file-if-exists=.env (Join-Path $PSScriptRoot 'backup-workstation.mjs') create --project $projectRoot --port $Port
+            if ($LASTEXITCODE -ne 0) { throw 'The encrypted snapshot failed; check the backup error above.' }
+        } finally { Pop-Location }
+    } catch {
+        $backupFailure = $_.Exception.Message
+        Write-Warning "Backup failed. Restarting the app before reporting the failure. $backupFailure"
+    }
 }
 $env:PORT = [string]$Port
 $buildSha = (& git -C $projectRoot rev-parse HEAD).Trim()
@@ -55,6 +66,7 @@ $runtimeEdits = @(& git -C $projectRoot status --porcelain --untracked-files=nor
 if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect the runtime working tree.' }
 $env:WORKSTATION_BUILD_SHA = $(if ($runtimeEdits.Count -eq 0) { $buildSha } else { $null })
 if ($Foreground) {
+    if ($backupFailure) { Write-Warning $backupFailure }
     Push-Location -LiteralPath $projectRoot
     try { & $nodeExecutable --env-file-if-exists=.env server.mjs; $appExit = $LASTEXITCODE }
     finally { Pop-Location }
@@ -71,9 +83,10 @@ for ($attempt = 0; $attempt -lt 40; $attempt++) {
         $health = Invoke-RestMethod "$baseUrl/api/health" -TimeoutSec 2
         if ($health.status -eq 'ok' -and $health.pid -eq $process.Id) {
             [pscustomobject]@{url = $baseUrl; pid = $process.Id; status = $health.status; buildSha = $health.buildSha} | ConvertTo-Json
+            if ($backupFailure) { throw "The app restarted, but its backup failed: $backupFailure" }
             exit 0
         }
-    } catch { }
+    } catch { if ($backupFailure -and $_.Exception.Message -like 'The app restarted*') { throw } }
     Start-Sleep -Milliseconds 250
 }
 throw 'Workstation did not become healthy. Check its startup logs.'

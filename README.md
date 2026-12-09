@@ -163,6 +163,29 @@ API: `GET /api/funnel`, `POST /api/funnel/preview|import|collect|jobs|review|run
 
 ## Verification and upstream
 
+### Local recovery snapshots
+
+`./deploy/start-workstation.ps1 -Port 3002 -Restart` waits for runner work and extension claims, stops only this app, creates and verifies an encrypted snapshot, and starts the app again. A failed backup is reported after the app is restarted. The default destination is `data/backups`; retention keeps seven verified archives **per source checkout** and preserves unrelated or unreadable files.
+
+Snapshots include the configured profile, its declared résumé/source files and sibling private applicant facts, app stores and attachment blobs, jobs, `.env`, and traces. Declared attachments must exist inside the project; unsupported external paths fail rather than silently producing an incomplete backup. Chrome's running `data/chrome-cdp` profile, integration/test/cache trees, older backups and logs are excluded. Chrome sign-in remains in the existing dedicated profile. Archive contents and their manifest are encrypted with AES-GCM; the key uses Windows CurrentUser DPAPI. Recovery requires the same Windows account's DPAPI keys. An optional destination on another disk protects the archive from a failure of the app's disk, provided those account keys are also recoverable.
+
+Verify or restore without touching live stores:
+
+```powershell
+node deploy/backup-workstation.mjs verify --archive "C:\path\backup.funnelbak"
+node deploy/backup-workstation.mjs restore --archive "C:\path\backup.funnelbak" --target "C:\path\new-recovery-directory"
+```
+
+The target's parent must exist; the target itself must not exist. Restore checks paths, authentication and every file hash before publishing the complete directory. It rejects junctions/symlinks and cleans staging after an ordinary error or cancellation. If Windows or the process is killed during restoration, an unpublished `.restore-*` staging directory may remain in that parent; the intended destination stays uncommitted and a fresh restore can be attempted. Restore contains data/configuration, not source code or dependencies. Keep the original installation paths, or review any absolute paths in the recovered profile and `.env` before starting a recovered installation.
+
+For a custom archive destination, stop the app first and use `node --env-file-if-exists=.env deploy/backup-workstation.mjs create --project . --port 3002 --destination "D:\FunnelBackups" --keep 7`. The actual port is required (or supplied by `PORT`); the command refuses an active TCP listener and reserves the port during snapshotting. Only snapshots up to 256 MiB of source data and 50,000 files are supported. Errors name the unsupported condition and do not count as a successful backup. `node --test backup.test.mjs deployment.test.mjs` runs isolated recovery and restart checks; Windows-only cases skip elsewhere.
+
+### Account handoff and generation history
+
+Account gates carry `Needs Account` in the existing human-input group. Fix opens the same session; Resume calls the server's live gate check after account creation/verification, and Park keeps the tab while requiring outcome review. Interrupted basic signup handoffs require review rather than automatically starting again. Automated signup and IMAP retrieval are a separate implementation requirement before the pilot; the current handoff remains available for unsupported forms and CAPTCHA.
+
+Generated question drafts now retain a downloadable text artifact with the provider-reported model, requested alias and generation time. Job records show these under **Saved answer drafts**. Uploaded files retain null generation metadata; reuse keeps the original provenance. Shared `job.get`, `job.list`, `job.update` and `job.state` expose `submitted_at` from the Funnel's immutable `submittedAt`, with no client timestamp writes.
+
 `npm test` also covers the task store, workstation API and job funnel (`funnel.test.mjs` uses a local fixture server and never contacts an employer, including 1,000 jobs queued and 1,001 rejected). In sandboxes without Chrome user namespaces run `CI_NO_SANDBOX=1 npm test`. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
 
 The Greenhouse URL parser and sensitive-question classifier come from [Career Ops](https://github.com/career-ops-hq/career-ops). See [upstream sources and license](upstream/SOURCE.md).

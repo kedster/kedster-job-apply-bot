@@ -25,6 +25,9 @@ function dpapi(operation, input) {
   })
 }
 
+export const protectLocalBytes = bytes => dpapi('Protect', bytes)
+export const unprotectLocalBytes = bytes => dpapi('Unprotect', bytes)
+
 export class LoginVault {
   constructor(directory) { this.directory = directory }
 

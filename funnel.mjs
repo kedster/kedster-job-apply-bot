@@ -15,12 +15,12 @@ import { importProspectCompany } from './prospectai.mjs'
 import { reviewOnlyQuestion } from './browser-fields.mjs'
 import { sensitiveCategory } from './upstream/sensitive-questions.mjs'
 
-export const STAGES = ['Imported', 'In Review', 'Needs Information', 'Ready', 'Queued', 'In Progress', 'Submitted', 'Failed', 'Needs Review', 'Needs Human', 'Held', 'Blocked', 'Duplicate']
+export const STAGES = ['Imported', 'In Review', 'Needs Information', 'Ready', 'Queued', 'In Progress', 'Submitted', 'Failed', 'Needs Review', 'Needs Human', 'Needs Account', 'Held', 'Blocked', 'Duplicate']
 export const MAX_RUN = 1000
 export const MAX_IMPORT_ROWS = 5000
 export const LINK_STATUSES = ['valid', 'closed', 'broken', 'sign_in', 'unverified']
 
-const BUSY = new Set(['Queued', 'In Progress', 'Needs Human', 'Held'])
+const BUSY = new Set(['Queued', 'In Progress', 'Needs Human', 'Needs Account', 'Held'])
 const DRIVE_HOLD_REASON = 'This application host is on hold. Clear the hold before choosing Drive.'
 const LINK_REASONS = {
   closed: 'The posting is closed',
@@ -1143,7 +1143,7 @@ export class Funnel extends EventEmitter {
     return prospectCompany
   }
 
-  async draftQuestion(id, key, draft, priorityFeedback) {
+  async draftQuestion(id, key, draft, priorityFeedback, storeArtifact) {
     const job = this.get(id)
     const question = job.discovery?.questions.find((item) => item.key === key)
     if (!canDraftQuestion(question)) throw fail(400, 'Choose a discovered free-text question that can be drafted from experience.')
@@ -1167,6 +1167,11 @@ export class Funnel extends EventEmitter {
     const record = { schema: RECORD_SCHEMA, id: randomUUID(), key, question: question.label, answer,
       model: model('model'), requestedModel: model('requestedModel'), sourceUrl: job.url, resumeId: job.resumeId ?? null,
       generatedAt: typeof generated?.generatedAt === 'string' && Number.isFinite(Date.parse(generated.generatedAt)) ? generated.generatedAt : new Date().toISOString() }
+    if (storeArtifact) {
+      const file = await storeArtifact(record)
+      assertCurrent()
+      record.fileId = file.id
+    }
     await this.#set(job, job.stage, job.reason, { drafts: [...(Array.isArray(job.drafts) ? job.drafts : []), record] })
     return record
   }
@@ -1387,7 +1392,9 @@ export class Funnel extends EventEmitter {
         stage = 'Queued'; break
       case 'queued': stage = 'Queued'; break
       case 'running': stage = 'In Progress'; break
-      case 'awaiting_approval': stage = task.driveOnly ? 'Needs Human' : 'In Progress'; reason = task.attention ?? 'Waiting for you to continue in Chrome.'; break
+      case 'awaiting_approval':
+        stage = task.handoffHistory?.at(-1)?.kind === 'account' ? 'Needs Account' : task.driveOnly ? 'Needs Human' : 'In Progress'
+        reason = task.attention ?? 'Waiting for you to continue in Chrome.'; break
       case 'paused':
         if (!task.driveOnly) return false
         stage = 'Queued'; reason = task.attention ?? 'Stopped after the current step. Choose Drive to continue.'; break

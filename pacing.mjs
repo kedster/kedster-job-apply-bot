@@ -46,8 +46,8 @@ export class ApplicationPacer {
     await rename(`${this.file}.tmp`, this.file)
   }
 
-  claim() {
-    const claim = this.#tail.then(async () => {
+  reserve() {
+    const reservation = this.#tail.then(async () => {
       this.#history ??= await this.#load()
       const now = this.now()
       const recent = this.#history.starts.filter((started) => started > now - HOUR)
@@ -57,7 +57,7 @@ export class ApplicationPacer {
       this.#history = history
       return null
     })
-    this.#tail = claim.catch(() => {})
-    return claim
+    this.#tail = reservation.catch(() => {})
+    return reservation
   }
 }

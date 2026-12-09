@@ -237,7 +237,7 @@ test('saved correction and feedback migrations preserve answers, notes, and reus
   }
 })
 
-test('legacy pacing history migrates without releasing blocked slots or racing concurrent claims', async (t) => {
+test('legacy pacing history migrates without releasing blocked slots or racing concurrent reservations', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'workstation-legacy-pacing-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const file = join(dir, 'application-pacing.json')
@@ -246,17 +246,17 @@ test('legacy pacing history migrates without releasing blocked slots or racing c
   const starts = [now - 2, now - 1]
   await writeFile(file, JSON.stringify(starts))
   const pacer = new ApplicationPacer(file, 2, () => now)
-  assert.equal(await pacer.claim(), starts[0] + hour)
+  assert.equal(await pacer.reserve(), starts[0] + hour)
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { schema: 1, starts })
   now += hour
-  assert.deepEqual(await Promise.all([pacer.claim(), pacer.claim(), pacer.claim()]), [null, null, now + hour])
+  assert.deepEqual(await Promise.all([pacer.reserve(), pacer.reserve(), pacer.reserve()]), [null, null, now + hour])
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { schema: 1, starts: [now, now] })
 
   const unsupported = JSON.stringify({ schema: 2, starts: [now] })
   await writeFile(file, unsupported)
   const reopened = new ApplicationPacer(file, 2, () => now)
-  await assert.rejects(reopened.claim(), /unsupported schema/i)
-  await assert.rejects(reopened.claim(), /unsupported schema/i)
+  await assert.rejects(reopened.reserve(), /unsupported schema/i)
+  await assert.rejects(reopened.reserve(), /unsupported schema/i)
   assert.equal(await readFile(file, 'utf8'), unsupported)
 })
 
@@ -338,11 +338,11 @@ test('application limit defaults to five in a persisted rolling hour and field p
   const file = join(dir, 'pacing.json')
   let now = 10_000_000
   const pacer = new ApplicationPacer(file, undefined, () => now)
-  for (let i = 0; i < 5; i++) assert.equal(await pacer.claim(), null)
+  for (let i = 0; i < 5; i++) assert.equal(await pacer.reserve(), null)
   const reloaded = new ApplicationPacer(file, undefined, () => now)
-  assert.equal(await reloaded.claim(), now + 3_600_000)
+  assert.equal(await reloaded.reserve(), now + 3_600_000)
   now += 3_600_000
-  assert.equal(await reloaded.claim(), null)
+  assert.equal(await reloaded.reserve(), null)
   const wait = fieldPacer(40)
   await wait()
   const start = Date.now()
@@ -869,6 +869,8 @@ test('master rejects advice if the task changes during planning', async (t) => {
 test('master reads feedback details and unresolved notes block filling', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'job-apply-feedback-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
+  const profilePath = join(dir, 'profile.json')
+  await writeFile(profilePath, JSON.stringify({ values: {} }))
   const board = createServer((_req, res) => {
     res.setHeader('Content-Type', 'text/html')
     res.end('<form><label>Name<input name="name"></label><button type="submit">Submit</button></form>')
@@ -877,7 +879,7 @@ test('master reads feedback details and unresolved notes block filling', async (
   await once(board, 'listening')
   t.after(() => board.close())
   const app = await createApp({
-    dataFile: join(dir, 'tasks.json'), launch,
+    dataFile: join(dir, 'tasks.json'), profilePath, launch,
     masterPlanner: async (context) => {
       assert.deepEqual(context.feedback, ['missing_field'])
       assert.equal(context.notes[0].text, 'Look for the missing Location field')
@@ -921,7 +923,7 @@ test('master reads feedback details and unresolved notes block filling', async (
   await run
   await app.runner.approve(task.id)
   await app.runner.looping
-  assert.equal(task.status, 'done', task.error)
+  assert.equal(task.status, 'done', task.error ?? task.attention)
   assert.deepEqual((await call(`/api/tasks/${other.id}/context`)).body.feedback, [])
   assert.deepEqual((await call(`/api/tasks/${other.id}/context`)).body.notes, [
     { priority: 'highest', category: 'missing_field', text: 'Look for the missing Location field', resolved: true }

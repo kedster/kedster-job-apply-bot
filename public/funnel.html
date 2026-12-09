@@ -303,6 +303,7 @@ const iconButton = (label, action, data, art) => button('',action,data,'icon-but
 const href = (path,text,cls='') => '<a class="'+cls+'" href="'+esc(path)+'">'+esc(text)+'</a>';
 const external = (url, label, cls='') => safeURL(url) ? '<a class="'+cls+'" href="'+esc(safeURL(url))+'" target="_blank" rel="noopener noreferrer" title="'+esc(url)+'">'+esc(label ?? url)+'</a>' : '<span class="'+cls+'">'+esc(url)+'</span>';
 const pill = (id, name = statusName(id)) => '<span class="pill" style="--accent:'+accent(id)+'">'+esc(name)+'</span>';
+const jobPill = job => pill(job.status, job.stage==='Needs Account'?'Needs Account':statusName(job.status));
 const chevron = icon('down');
 const chip = text => text ? '<span class="chip">'+esc(text)+'</span>' : '';
 const entry = (label, name, value = '', options = {}) => '<label class="entry '+(options.wide?'wide':'')+'"><span>'+esc(label)+'</span>' +
@@ -316,7 +317,7 @@ try { seed = JSON.parse(seedElement.textContent); } catch { seed = {jobs:[]}; }
 const originalStages = {
   imported:'intake','in review':'review','needs information':'needsinfo','needs answer':'needsanswer',
   ready:'ready',queued:'queued','in progress':'running',submitted:'submitted',done:'done',failed:'form-error',
-  running:'running','needs human':'human',held:'held',duplicate:'duplicate',blocked:'blocked','manual review':'manual'
+  running:'running','needs human':'human','needs account':'human',held:'held',duplicate:'duplicate',blocked:'blocked','manual review':'manual'
 };
 function mapStatus(job) {
   if (col(job.status)) return job.status;
@@ -660,7 +661,7 @@ function card(job) {
   return '<article class="card" draggable="true" data-job-card="'+esc(job.id)+'" tabindex="-1" aria-label="'+esc(job.company+' '+job.title)+
     '" data-selected="'+picked+'" data-current="'+(store.ui.current===job.id)+'" style="--accent:'+accent(job.status)+'">'+
     '<div class="card-top">'+button('', 'select-job',{id:job.id},'select-card',picked?'check':'').replace('<button ','<button aria-label="Select '+esc(job.title)+'" aria-pressed="'+picked+'" title="Select job" ').
-      replace('></button>','><span class="dot"></span></button>')+pill(job.status)+
+      replace('></button>','><span class="dot"></span></button>')+jobPill(job)+
     '<span class="link-badge grow" title="'+esc(linkLabel(job))+'">'+esc(linkLabel(job))+'</span></div>'+
     '<div><div class="company" title="'+esc(job.company)+'">'+esc(job.company || 'Company unspecified')+'</div>'+
     '<h3>'+href(jobPath(job.id),job.title,full?'break':'title-clamp')+'</h3>'+
@@ -765,7 +766,7 @@ function glanceView() {
   return '<section class="screen" data-screen="glance">'+header('FUNNEL','Glance',button('Back','leave-glance',{},'','back'))+
     '<div class="content"><div class="glance-board">'+(jobs.length?jobs.map(job=>{
       const activeHere=store.session?.jobId===job.id&&active(store.session);
-      return '<article class="glance-card" style="--accent:'+accent(job.status)+'"><div class="row split">'+pill(job.status)+tierBadge(hostInfo(job).tier)+'</div>'+
+      return '<article class="glance-card" style="--accent:'+accent(job.status)+'"><div class="row split">'+jobPill(job)+tierBadge(hostInfo(job).tier)+'</div>'+
         '<div><h2>'+esc(job.company||job.title)+'</h2><p class="muted break">'+esc(job.reason??job.title)+'</p></div><div class="row split">'+
         (activeHere?'<time data-run-time class="mono">'+duration(store.session)+'</time>':'<time class="mono" data-job-age="'+jobAgeKey(job)+'">'+elapsedSince(jobAgeKey(job))+'</time>')+
         (job.status==='human'?'<div class="actions">'+button('Fix','escalation-fix',{id:job.id})+button('Park','escalation-park',{id:job.id})+'</div>':'')+'</div></article>';
@@ -843,7 +844,7 @@ function jobView(job) {
   ];
   if (job.stage==='Needs Review' && job.taskId && !jobClaim(job)) control.push(['Mark submitted','confirm-submission']);
   return '<section class="screen" data-screen="job">'+header(job.company || 'Job record',job.title,
-    pill(job.status)+tierBadge(hostInfo(job).tier)+primary, '#/funnel')+'<div class="content"><div class="job-layout"><div class="stack">'+
+    jobPill(job)+tierBadge(hostInfo(job).tier)+primary, '#/funnel')+'<div class="content"><div class="job-layout"><div class="stack">'+
     '<section class="panel stack"><div class="chips">'+[job.location,job.remote?'Remote':'',job.source,linkLabel(job)].map(chip).join('')+'</div>'+
     external(job.url,job.url,'url record-url')+jobActions(job,false)+(native && workstationOnline?'<div class="actions">'+control.map(([name,action])=>button(name,action,id,'ghost')).join('')+
       href('/workstation?jobTools='+encodeURIComponent(job.id),'Workstation job tools','control')+'</div>':'')+'</section>'+
@@ -851,9 +852,10 @@ function jobView(job) {
     (job.postingSnapshot?.fileId?external(location.origin+'/api/funnel/jobs/'+encodeURIComponent(job.id)+'/posting','Saved posting text · v'+job.postingSnapshot.version+(job.postingSnapshot.truncated?' · Partial':''),'control'):'')+
     (job.description?'<div class="posting">'+esc(job.description)+'</div>':empty('Retry discovery to retrieve the posting description.'))+'</section>'+
     '<section class="panel stack"><div class="row split"><h2 class="label">Discovered fields</h2><span class="mono muted">'+job.answers.length+'</span></div>'+fieldsView(job)+'</section>'+
+    (job.drafts?.length?'<section class="panel stack"><h2 class="label">Saved answer drafts</h2>'+job.drafts.map(item=>'<div class="stack"><span>'+esc(item.question)+'</span><span class="mono muted">'+esc(item.model??'Provider model not reported')+' · '+esc(stamp(item.generatedAt))+'</span>'+(item.fileId?external(location.origin+'/api/funnel/jobs/'+encodeURIComponent(job.id)+'/draft-file?draft='+encodeURIComponent(item.id),'Download draft','control'):'')+'</div>').join('')+'</section>':'')+
     '<section class="panel stack"><h2 class="label">Validation history</h2>'+
     (job.link?.checkedAt||validation.length?'<ul class="timeline">'+[...(job.link?.checkedAt?[{label:linkLabel(job),at:job.link.checkedAt}]:[]),...validation].map(event=>'<li><span>'+esc(event.label??event.detail??event.reason??event.status??'Validation')+'</span><time class="time muted">'+esc(stamp(event.at??event.checkedAt??event.time))+'</time></li>').join('')+'</ul>':empty('Re-validate the link to start its history.'))+'</section>'+
-    '</div><div class="stack" style="align-content:start"><section class="panel stack"><h2 class="label">Status</h2><div class="row">'+pill(job.status)+
+    '</div><div class="stack" style="align-content:start"><section class="panel stack"><h2 class="label">Status</h2><div class="row">'+jobPill(job)+
     (['done','submitted'].includes(job.status)?' <time class="time">'+stamp(job.submittedAt??job.statusAt??job.updatedAt)+'</time>':'')+'</div>'+
     '<div class="row"><span class="label">Claim</span>'+ (claimBadge(job)||'<span class="muted">Unclaimed</span>')+'</div>'+
     (job.reason?'<p class="muted break">'+esc(job.reason)+'</p>':'')+
@@ -1293,7 +1295,7 @@ function applyTask(task) {
   if (!session || session.transport!=='workstation' || task?.id!==session.id) return;
   const handoff=task.handoffHistory?.at(-1);
   const operatorPause=task.status==='awaiting_approval' && (handoff?.kind==='operator-pause' || /operator pause|paused by|paused in/i.test(String(task.attention??'')));
-  const state = operatorPause?'paused':({idle:'stopped',paused:'stopped',queued:'arming',running:'running',awaiting_approval:'awaiting',done:'done',failed:'error',cancelled:task.driveTermination==='abort'?'aborted':'stopped'})[task.status];
+  const state = operatorPause?'paused':({idle:'stopped',paused:'stopped',operator_filled:'stopped',queued:'arming',running:'running',awaiting_approval:'awaiting',done:'done',failed:'error',cancelled:task.driveTermination==='abort'?'aborted':'stopped'})[task.status];
   if (session.state==='aborted'&&state==='stopped') return;
   session.managed=task.driveOnly===true;
   session.tier=task.driveTier??session.tier;
@@ -1699,7 +1701,6 @@ async function runControl(action, body={}) {
     if (action==='takeover') await api(taskPath+'/focus','POST');
     if (action==='pause') {
       const resume=['paused','awaiting'].includes(session.state);
-      if (resume && !/operator|paused/i.test(session.attention?.label??'')) throw Error('Use Fill manually to resolve the current blocker in Chrome.');
       const task=await api(taskPath+(resume?'/approve':'/pause'),'POST');
       applyTask(task);
     }
@@ -1752,8 +1753,11 @@ function startDrive(job) {
   navigate(drivePath(job.id));
 }
 async function changeEscalation(id,action) {
-  if (workstationOnline&&getJob(id)?.driveOnly) {
-    const {task}=await api(jobAPI(id,'/drive/'+action),'POST',{},60000);
+  const job=getJob(id);
+  if (workstationOnline&&job?.taskId) {
+    if (!job.driveOnly && action!=='park') throw Error('Skip field is available only for a managed Drive.');
+    const result=await api(job.driveOnly?jobAPI(id,'/drive/'+action):tasksAPI(job.taskId,'/park'),'POST',{},60000);
+    const task=job.driveOnly?result.task:result;
     applyTask(task);
     await syncWorkstation(false,false);
     repaint();
