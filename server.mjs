@@ -522,6 +522,14 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     if (!match) return send(response, 404, { error: 'Not found.' })
     const [, id, verb] = match
     if (!verb && method === 'GET') return send(response, 200, await contract.call('job.get', { id }))
+    if (verb === 'confirmation' && method === 'GET') {
+      const job = funnel.get(id)
+      if (!job.manualConfirmation) return send(response, 404, { error: 'No manual submission confirmation has been recorded for this job.' })
+      response.setHeader('Content-Disposition', `attachment; filename="confirmation-${id}.json"`)
+      return send(response, 200, { schema: 1, buildSha: runningBuild, jobId: id, taskId: job.taskId,
+        employer: job.company, title: job.title, postingUrl: job.url, submittedAt: job.submittedAt,
+        manualConfirmation: job.manualConfirmation, manualResolutions: job.manualResolutions })
+    }
     if (verb === 'posting' && method === 'GET') {
       const snapshot = funnel.get(id).postingSnapshot
       if (!snapshot?.fileId) return send(response, 404, { error: 'No posting text has been captured for this job.' })
@@ -591,10 +599,12 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
         return send(response, 200, await funnel.draftQuestion(id, key, draft === draftAnswer ? draftAnswerRecord : draft, jobFeedback(id)))
       }
       if (verb === 'resolve') {
-        const { outcome } = await readBody(request)
-        const job = await funnel.resolve(id, outcome)
+        const { outcome, evidence } = await readBody(request)
+        if ((await contract.activeClaims()).some(claim => claim.jobId === id)) throw driveError('Stop the active writer before resolving this application outcome.')
+        const alreadyConfirmed = funnel.get(id).stage === 'Submitted'
+        const job = await funnel.resolve(id, outcome, evidence)
         const task = store.list().find((candidate) => candidate.id === job.taskId)
-        if (outcome === 'submitted' && task) await recorder?.confirm(task)
+        if (outcome === 'submitted' && task && !alreadyConfirmed) await recorder?.confirm(task)
         return send(response, 200, job)
       }
     }

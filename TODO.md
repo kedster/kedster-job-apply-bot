@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | G1 — verified 2026-12-08 | Shared claims across workstation (CDP target IDs) and installed extension (Chrome tab IDs). | Closed for the dedicated workstation Chrome. Actual installed client and popup, renewal/cancellation, and deployed opposing-writer checks pass. |
 | G2 | Verify one real employer flow end to end: sign in, verification, submit, confirmation. | Local fixtures use a fake employer over a real CDP connection. The pacing, handoff, and late-email paths have never met a real form. |
-| G3 | Verify an unrecognized employer confirmation: confirm in Chrome, then mark the funnel job submitted manually. | Manual confirmation is the fallback for the whole submission path and is untested on a live site. |
+| G3 | Verify an unrecognized employer confirmation: confirm in Chrome, then mark the funnel job submitted manually. | Automated fallback, evidence export and recovery are verified; live employer receipt and preceding G2 evidence remain pending. See `docs/verification/2026-12-08-g3-readiness.md`. |
 
 Statuses, used everywhere below: **SHIPPED** (merged, dated, evidence linked) · **OPEN** (this week, not merged) · **NEXT** (committed after day 5) · **LATER** · **STUB** (reserved field only) · **CUT**.
 
@@ -24,7 +24,7 @@ Statuses, used everywhere below: **SHIPPED** (merged, dated, evidence linked) ·
 | A6 | Manual confirmation updates the linked task and prevents requeue. | SHIPPED 2026-12-05 | `tasks.test.mjs` | 2026-12-05 |
 | G1 | Claim keys unified; a second client on a claimed tab is rejected. | SHIPPED 2026-12-08 | `claim-gateway.test.mjs`, `extension-runtime.test.mjs`, `integration/shared-extension.mjs`, `deploy/verify-shared-extension.mjs`; pinned installed client verified in dedicated Chrome | 2026-12-08 |
 | G2 | Live employer flow. | OPEN | — | — |
-| G3 | Live unrecognized confirmation. | OPEN | — | — |
+| G3 | Live unrecognized confirmation. | OPEN — automated fallback ready | `manual-confirmation.test.mjs`; `docs/templates/G3-acceptance-record.md`; live proof not yet established | — |
 
 **Test accounting.** 46 was reported at one point and 48 at another with no note. Rule from here: report a per-file count plus a total, and a deleted test needs a one-line reason in the changelog. 159 contract and reservation tests were verified at KedsterMCP `8981d78`; that number is external and does not count toward this table.
 

@@ -56,6 +56,8 @@ Generated question-answer drafts are saved separately in the job's `drafts` reco
 
 The queue prepares one application at a time. After preparation, the Chrome tab stays open and the queue advances. Use **Open prepared form** in the task list to return to that tab. Submit on the employer page. The workstation records a visible confirmation when it recognizes it, and the funnel supports manual confirmation if the employer uses a different message.
 
+For an unrecognized employer receipt, open the stopped job's record and choose **Mark submitted**. Enter the confirmation note and optional receipt URL, attest that you checked that employer outcome, and save. **Download confirmation record** exports its audit JSON for reuse. The acknowledgement updates local records and never submits the employer form again. Repeated acknowledgements preserve the first timestamp; retry and reversal remain blocked after Submitted. The [G3 acceptance template](docs/templates/G3-acceptance-record.md) separates live evidence from the [automated variation checks](docs/verification/2026-12-08-g3-readiness.md). Run those checks with `npm run test:g3`; they also run in `npm test`, whose browser workers and test waits are bounded.
+
 ### Application traces
 
 #### Record and reuse a working login on Windows

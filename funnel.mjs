@@ -346,10 +346,24 @@ export class Funnel extends EventEmitter {
   }
 
   /** Reconcile funnel stages with task state, e.g. after a restart. */
-  syncAll() {
+  async syncAll() {
     let changed = false
     for (const job of this.jobs) {
       const task = job.taskId && this.tasks.list().find((candidate) => candidate.id === job.taskId)
+      if (task && job.stage === 'Submitted' && job.manualConfirmation?.outcome === 'submitted' &&
+          job.manualConfirmation.taskId === task.id && (!task.confirmed || task.manualResolution?.id !== job.manualConfirmation.id)) {
+        await this.tasks.setStatus(task, 'done', { confirmed: true, submitAttempted: true, attention: null, error: null,
+          manualResolution: structuredClone(job.manualConfirmation) })
+        changed = true
+      }
+      const negative = job.manualResolutions?.at(-1)
+      if (task && job.stage === 'Failed' && negative?.outcome === 'not_submitted' && negative.taskId === task.id &&
+          negative.previousTask?.status === task.status && negative.previousTask.updatedAt === task.updatedAt &&
+          JSON.stringify(negative.previousTask.actionIds) === JSON.stringify(task.actions.map(action => action.id))) {
+        await this.tasks.setStatus(task, 'failed', { confirmed: false, submitAttempted: false, prepared: false,
+          claimExpiredAt: null, attention: null, manualResolution: structuredClone(negative) })
+        changed = true
+      }
       if (task?.status === 'done' && !task.confirmed && !task.submitAttempted && job.link?.status === 'sign_in' && !job.attempted) {
         const reason = `${LINK_REASONS.sign_in}. ${job.link.detail}`
         if (job.reason !== reason || job.stage !== 'Needs Review') {
@@ -1304,21 +1318,38 @@ export class Funnel extends EventEmitter {
   }
 
   /** Settle a Needs Review job after checking the employer's confirmation yourself. */
-  async resolve(id, outcome) {
+  async resolve(id, outcome, evidence) {
     const job = this.get(id)
-    if (job.stage !== 'Needs Review' || !job.taskId) throw fail(409, 'Only a job with an unresolved submission can be resolved.')
+    if (!['submitted', 'not_submitted'].includes(outcome)) throw fail(400, 'outcome must be "submitted" or "not_submitted".')
     const task = this.tasks.list().find((candidate) => candidate.id === job.taskId)
+    if (job.stage === 'Submitted' && outcome === 'submitted' && task?.confirmed) return job
+    if (job.stage !== 'Needs Review' || !job.taskId) throw fail(409, 'Only a job with an unresolved submission can be resolved.')
+    if (!task || ['running', 'queued', 'awaiting_approval'].includes(task.status)) throw fail(409, 'The linked task must be available and stopped before resolving its outcome.')
+    let note = null, url = null
+    if (evidence !== undefined) {
+      if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence) || evidence.confirmed !== true ||
+          typeof evidence.note !== 'string' || !evidence.note.trim() || evidence.note.length > 2000) {
+        throw fail(400, 'Confirm that you checked the employer outcome and include a note up to 2000 characters.')
+      }
+      note = evidence.note.trim()
+      if (evidence.url) {
+        if (typeof evidence.url !== 'string' || evidence.url.length > 2000) throw fail(400, 'Use a valid confirmation URL up to 2000 characters.')
+        url = assertHttpUrl(evidence.url)
+        if (new URL(url).username || new URL(url).password) throw fail(400, 'The confirmation URL must not contain credentials.')
+      }
+    }
+    const resolution = { schema: RECORD_SCHEMA, id: randomUUID(), outcome, note, url,
+      taskId: task.id, browserTargetId: task.browserTargetId ?? null,
+      previousTask: { status: task.status, updatedAt: task.updatedAt, actionIds: task.actions.map(action => action.id) },
+      at: new Date().toISOString(), method: 'operator', evidenceProvided: evidence !== undefined }
+    const manualResolutions = [...(job.manualResolutions ?? []), resolution]
     if (outcome === 'submitted') {
-      if (task) await this.tasks.setStatus(task, 'done', { confirmed: true, submitAttempted: true, attention: null, error: null })
-      return this.#set(job, 'Submitted', 'Confirmed manually.', { attempted: true })
+      await this.tasks.setStatus(task, 'done', { confirmed: true, submitAttempted: true, attention: null, error: null, manualResolution: resolution })
+      await this.#set(job, 'Submitted', 'Confirmed manually.', { attempted: true, manualConfirmation: resolution, manualResolutions })
+      return job
     }
-    if (outcome !== 'not_submitted') throw fail(400, 'outcome must be "submitted" or "not_submitted".')
-    if (task) {
-      task.submitAttempted = false
-      if (task.status === 'operator_filled') await this.tasks.setStatus(task, 'failed', { claimExpiredAt: null, attention: null })
-      else await this.tasks.touch(task)
-    }
-    await this.#set(job, 'Failed', 'Marked as not submitted; safe to retry.', { attempted: false })
+    await this.tasks.setStatus(task, 'failed', { submitAttempted: false, confirmed: false, prepared: false, claimExpiredAt: null, attention: null, manualResolution: resolution })
+    await this.#set(job, 'Failed', 'Marked as not submitted; safe to retry.', { attempted: false, manualResolutions })
     return job
   }
 
@@ -1332,7 +1363,20 @@ export class Funnel extends EventEmitter {
   /** Mirror task progress onto the funnel job. Returns true when the job changed. */
   #sync(task) {
     const job = this.jobs.find((candidate) => candidate.taskId === task.id)
-    if (!job || ['Submitted', 'Duplicate'].includes(job.stage)) return false
+    if (!job) return false
+    let resolutionChanged = false
+    const resolution = task.manualResolution
+    if (resolution?.schema === RECORD_SCHEMA && resolution.taskId === task.id &&
+        ['submitted', 'not_submitted'].includes(resolution.outcome) &&
+        (resolution.outcome === 'submitted' ? task.confirmed : !task.confirmed) &&
+        !job.manualResolutions?.some(record => record.id === resolution.id)) {
+      const saved = structuredClone(resolution)
+      job.manualResolutions = [...(job.manualResolutions ?? []), saved]
+      if (resolution.outcome === 'submitted') job.manualConfirmation = saved
+      else job.attempted = false
+      resolutionChanged = true
+    }
+    if (['Submitted', 'Duplicate'].includes(job.stage)) return resolutionChanged
     if (task.submitAttempted) job.attempted = true
     let stage
     let reason = null
@@ -1370,9 +1414,9 @@ export class Funnel extends EventEmitter {
         (job.discovery?.applicationUrl && this.driveHeld(job.discovery.applicationUrl)))) {
       stage = 'Held'; reason = DRIVE_HOLD_REASON
     }
-    if (job.stage === stage && job.reason === reason) return false
+    if (job.stage === stage && job.reason === reason) return resolutionChanged
     Object.assign(job, { stage, reason, updatedAt: new Date().toISOString() })
-    if (stage === 'Submitted') job.submittedAt ??= job.updatedAt
+    if (stage === 'Submitted') job.submittedAt ??= job.manualConfirmation?.at ?? job.updatedAt
     this.emit('change', job)
     return true
   }

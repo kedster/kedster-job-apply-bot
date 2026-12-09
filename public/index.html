@@ -1197,7 +1197,7 @@ function jobDetails(job) {
   if (busy) add('Stop', () => fcall(`/api/funnel/jobs/${job.id}/stop`, 'POST'))
   if (job.stage === 'Failed') add('Retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id] }))
   if (job.stage === 'Needs Review') {
-    add('Mark submitted', async () => { await fcall(`/api/funnel/jobs/${job.id}/resolve`, 'POST', { outcome: 'submitted' }); await loadFunnel() })
+    add('Mark submitted', () => { location.assign('/funnel#/confirm-submission/'+encodeURIComponent(job.id)) })
     add('Confirmed NOT submitted, retry', () => fcall('/api/funnel/retry', 'POST', { ids: [job.id], confirmNotSubmitted: true }))
   }
   add('Delete job', async () => {

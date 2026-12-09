@@ -431,7 +431,7 @@ function routeInfo(hash = location.hash) {
   if (parts.length === 1 && ['status','digest'].includes(name)) return {name,mode:'modal'};
   if (parts.length === 2 && name === 'settings' && ['general','bridge','answers','keys','data'].includes(id)) return {name,id,mode:'modal'};
   if (parts.length === 3 && name === 'field' && id && field) return {name,id,field,mode:'modal'};
-  if (parts.length === 2 && ['resume-pick','takeover','confirm'].includes(name) && id) return {name,id,mode:'modal'};
+  if (parts.length === 2 && ['resume-pick','takeover','confirm','confirm-submission'].includes(name) && id) return {name,id,mode:'modal'};
   return null;
 }
 let current = null;
@@ -455,7 +455,7 @@ function navigate(hash, replace = false) {
   renderRoute();
 }
 function defaultBase(route) {
-  if (['field','resume-pick'].includes(route.name) && getJob(route.id)) return jobPath(route.id);
+  if (['field','resume-pick','confirm-submission'].includes(route.name) && getJob(route.id)) return jobPath(route.id);
   if (route.name === 'takeover' && store.session?.id === route.id) return drivePath(store.session.jobId);
   return '#/funnel';
 }
@@ -826,7 +826,8 @@ function jobView(job) {
   const id = {id:job.id};
   const review = job.status==='form-error' || job.status==='manual' || job.discoveryWork?.status==='needs_review';
   const attached=active(store.session)&&store.session.jobId===job.id;
-  const primary = job.status==='human' ? button('Fix now','escalation-fix',id,'primary') :
+  const primary = job.status==='submitted' ? href(focusPath('submitted'),'View in Funnel','control primary') :
+    job.status==='human' ? button('Fix now','escalation-fix',id,'primary') :
     attached ? button('View session','drive',id,'primary','play') :
     (job.status==='queued'&&!jobClaim(job)) ? button('Drive','drive',id,'primary','play') :
     job.linkState==='unverified' ? button('Re-validate','validate',id,'primary') :
@@ -840,6 +841,7 @@ function jobView(job) {
     ['Open Chrome review tab','review-tab'],['Continue in signed-in tab','continue-review'],['Recheck readiness','recheck'],
     ['Application context','context']
   ];
+  if (job.stage==='Needs Review' && job.taskId && !jobClaim(job)) control.push(['Mark submitted','confirm-submission']);
   return '<section class="screen" data-screen="job">'+header(job.company || 'Job record',job.title,
     pill(job.status)+tierBadge(hostInfo(job).tier)+primary, '#/funnel')+'<div class="content"><div class="job-layout"><div class="stack">'+
     '<section class="panel stack"><div class="chips">'+[job.location,job.remote?'Remote':'',job.source,linkLabel(job)].map(chip).join('')+'</div>'+
@@ -857,6 +859,10 @@ function jobView(job) {
     (job.reason?'<p class="muted break">'+esc(job.reason)+'</p>':'')+
     (handoffs.length?'<h2 class="label">Escalation history</h2><ul class="timeline">'+handoffs.map(handoff=>
       '<li><span>'+esc(handoff.message??handoff.kind)+'</span><time class="mono muted">'+esc(stamp(handoff.at))+'</time></li>').join('')+'</ul>':'')+
+    (job.manualConfirmation?'<h2 class="label">Manual confirmation</h2><p class="break">'+esc(job.manualConfirmation.note??'Recorded through the legacy outcome API.')+'</p>'+
+      (job.manualConfirmation.url?external(job.manualConfirmation.url,'Employer confirmation','control'):'')+
+      external(location.origin+'/api/funnel/jobs/'+encodeURIComponent(job.id)+'/confirmation','Download confirmation record','control')+
+      '<time class="mono muted">'+esc(stamp(job.manualConfirmation.at))+'</time>':'')+
     '<h2 class="label">Timeline</h2><ul class="timeline">'+(history.length?history:[{label:'Added to funnel',at:job.createdAt}]).map(event=>
       '<li><span>'+esc(event.label??event.status??'Updated')+'</span><time class="time muted">'+esc(stamp(event.at??event.time))+'</time></li>').join('')+'</ul></section>'+
     '<section class="panel stack"><h2 class="label">Résumé</h2><div class="row split"><span>'+esc(resume?.name || (job.resumeId?'Attached résumé':'Using default résumé'))+'</span>'+
@@ -1095,6 +1101,17 @@ function renderModal(route) {
       entry('Prepared answer','value',draft('field:'+job.id+':'+field.fieldId).value??field.value,{area:true})+
       '<div class="chips">'+chip('Source · '+(field.source||'—'))+chip('Confidence · '+(field.confidence == null?'—':typeof field.confidence==='number'?Math.round(field.confidence*(field.confidence<=1?100:1))+'%':field.confidence))+'</div>'+
       '<div class="row"><button class="primary" type="submit">Save</button>'+button('Clear','field-clear')+button('Mark unmapped','field-unmap')+'</div></form>');
+  }
+  if (route.name==='confirm-submission') {
+    const job=getJob(route.id);
+    if (!job || job.stage!=='Needs Review' || !job.taskId || jobClaim(job)) return modalShell('Confirm submission',empty('Open a stopped job in Needs Review after checking its employer confirmation.'));
+    const data=draft('confirm-submission:'+job.id);
+    return modalShell('Confirm submission','<form class="stack" data-form="confirm-submission" data-id="'+esc(job.id)+'">'+
+      '<p>Check the employer page for '+esc(job.company+' / '+job.title)+'. Recording this outcome does not submit the form again.</p>'+
+      entry('Employer confirmation note','note',data.note??'',{area:true,required:true,placeholder:'Receipt reference or the confirmation text you saw'})+
+      entry('Confirmation URL (optional)','url',data.url??'',{type:'url'})+
+      '<label class="row"><input type="checkbox" name="confirmed" required> I checked the employer confirmation for this job.</label>'+
+      '<div class="row">'+button('Open employer tab','review-tab',{id:job.id})+'<button type="submit" class="primary">Mark submitted</button></div></form>');
   }
   if (route.name==='resume-pick') {
     const job = getJob(route.id);
@@ -2092,6 +2109,7 @@ async function answerEdit(form,operation) {
 }
 function formKey(form) {
   return form.dataset.form==='notes'?'notes:'+form.dataset.id:
+    form.dataset.form==='confirm-submission'?'confirm-submission:'+form.dataset.id:
     form.dataset.form==='field'?'field:'+form.dataset.id+':'+form.dataset.field:
     form.dataset.form==='csv-text'?'csv':form.dataset.form;
 }
@@ -2254,6 +2272,7 @@ const actions={
   },
   'review-tab':element=>api(jobAPI(element.dataset.id,'/focus'),'POST'),
   'continue-review':async element=>{await api(jobAPI(element.dataset.id,'/continue-review'),'POST');await syncWorkstation();},
+  'confirm-submission':element=>navigate('#/confirm-submission/'+encodeURIComponent(element.dataset.id)),
   recheck:async element=>{await api(jobAPI(element.dataset.id,'/recheck'),'POST');await syncWorkstation();},
   context:async element=>{
     const url=jobAPI(element.dataset.id,'/context');
@@ -2441,6 +2460,14 @@ const forms={
     delete store.ui.drafts.bank;save();repaint();
   },
   field:form=>answerEdit(form,'save'),
+  'confirm-submission':async(form,values)=>{
+    await api(jobAPI(form.dataset.id,'/resolve'),'POST',{outcome:'submitted',evidence:{confirmed:values.confirmed==='on',note:values.note,url:values.url}});
+    delete store.ui.drafts['confirm-submission:'+form.dataset.id];
+    await syncWorkstation(false,false);
+    navigate(jobPath(form.dataset.id));
+    repaint();
+    notify('Submission confirmed and recorded.');
+  },
   rename:async(form,values)=>{
     const item=store.resumes.find(resume=>resume.id===form.dataset.id);
     if (!item || !values.name.trim()) return;

@@ -1,0 +1,7 @@
+[
+  {"id":"redirect-opaque-receipt","reference":"R-001","mode":"redirect","receipt":"Candidate reference R-001. Keep this reference for your records.","restartBeforeConfirm":false},
+  {"id":"same-url-spanish-receipt","reference":"R-002","mode":"inline","receipt":"Hemos registrado tu candidatura. Referencia R-002.","restartBeforeConfirm":false},
+  {"id":"restart-japanese-receipt","reference":"R-003","mode":"redirect","receipt":"受付番号 R-003。採用担当からの連絡をお待ちください。","restartBeforeConfirm":true},
+  {"id":"popup-opaque-receipt","reference":"R-004","mode":"popup","receipt":"Candidate reference R-004 is now on file.","restartBeforeConfirm":false},
+  {"id":"delayed-spa-receipt","reference":"R-005","mode":"spa","receipt":"Votre dossier porte la référence R-005.","restartBeforeConfirm":false}
+]
