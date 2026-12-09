@@ -1043,7 +1043,12 @@ export class Runner extends EventEmitter {
       }
       throw new Handoff(gate, GATE_MESSAGES[gate])
     }
-    if (this.current) this.login?.release(this.current.id)
+    if (this.current) {
+      // A manual-login session can precede Drive rather than park inside it.
+      // End its recorder session only after the authentication gate is gone.
+      await this.login?.end?.(this.current.id)
+      this.login?.release(this.current.id)
+    }
     this.#checkSession()
     this.#interruptOnPointer()
   }

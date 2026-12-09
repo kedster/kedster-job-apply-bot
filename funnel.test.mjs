@@ -647,7 +647,7 @@ test('funnel search reads preferences and adds only a user-selected result', asy
   await page.click('.rail [href="#/find"]')
   await page.waitForSelector('[data-form=collect] input[type=url]')
   await page.type('[data-form=collect] input[type=url]', filteredUrl)
-  await page.click('[data-form=collect] [type=submit]')
+  await page.locator('[data-form=collect] [type=submit]').click()
   await page.waitForFunction(() => document.querySelector('#notice')?.textContent.includes('Imported 1'))
   assert.ok(app.funnel.list().some((job) => job.url.endsWith('/jobs/2')))
   assert.equal(app.store.list().length, 0)
