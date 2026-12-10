@@ -4,13 +4,18 @@ The user reports Tinyproxy is installed on Nikki (Garage Pi), starts at boot, li
 
 ## Open the authenticated tunnel
 
-Replace `YOUR_NIKKI_SSH_TARGET` with Nikki's actual saved SSH alias or `user@host`. No alias named Nikki was present in this workstation's SSH config at inspection; do not assume another Pi alias is the same device. Local port `18888` was free at inspection.
+Verify Nikki's current DHCP address before connecting. On Spaceship, the existing `pi-wifi` SSH alias selects the enrolled `id_ed25519_kedster` key, the `raspberry-pi` host-key alias and the private KedsterRecovery known-hosts file. Keep those host-identity settings. Lil Wayne's separately enrolled connection uses `skeddy` and host-key alias `raspberrypi.local`; do not copy its private key or assume its pin-store settings apply on Spaceship.
+
+Resolve `raspberrypi.local`, confirm the current address, and let strict SSH host checking verify the existing pin before authentication. Replace `VERIFIED_CURRENT_IP` and `ENROLLED_NIKKI_USER` below with the confirmed address and the account that authorizes Spaceship's public key. `HostName` overrides a stale DHCP address while the existing alias retains Spaceship's enrolled identity settings.
 
 ```powershell
-ssh.exe -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18888:127.0.0.1:8888 YOUR_NIKKI_SSH_TARGET
+Resolve-DnsName raspberrypi.local -Type A
+ssh.exe -N -T -l ENROLLED_NIKKI_USER -o HostName=VERIFIED_CURRENT_IP -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -L 127.0.0.1:18888:127.0.0.1:8888 pi-wifi
 ```
 
 Keep that process running while the route is needed. It forwards Windows `127.0.0.1:18888` through authenticated SSH to Nikki's `127.0.0.1:8888`. The proxy URL on this workstation is **`http://127.0.0.1:18888`**, including for HTTPS destinations through CONNECT.
+
+Keep this forward and the local app on the private route. Do not publish this proxy through a public Funnel endpoint or change the listener to all interfaces.
 
 ## Verify from this workstation
 
@@ -59,4 +64,6 @@ Never put SSH passwords, private keys or mailbox credentials in this record. The
 
 ## Workstation inspection - December 9, 2026
 
-The existing route parser accepted `http://127.0.0.1:18888/` on Node `v24.15.0`. The existing discovery fallback/restriction regression passed (1 test, no browser). No listener was present on local ports 8888 or 18888. Both private app proxy settings were unset; they remain unset until the correct SSH target and end-to-end tunnel are verified. No Pi configuration or browser process was changed. The user has been asked which SSH target reaches Nikki. This documentation/configuration-example update requires no app restart.
+The existing route parser accepted `http://127.0.0.1:18888/` on Node `v24.15.0`. The existing discovery fallback/restriction regression passed (1 test, no browser). Fresh DNS resolved the user-supplied Wi-Fi address, and strict SSH matched the enrolled Pi ED25519 pin. Spaceship's expected public key was offered but rejected for both the user-supplied `skeddy` account and the configured default `spaceship` account. Account authorization/enrollment remains blocked; no other account names were guessed. A private handoff with the public key is saved under ignored `data/nikki-ssh-enrollment-handoff.md`.
+
+No listener was present on local port 18888. Both private app proxy settings remain unset until account authorization and the end-to-end tunnel are verified. Live Funnel is listening only on `127.0.0.1:3002`. No Pi configuration or browser process was changed. This documentation update requires no app restart.
