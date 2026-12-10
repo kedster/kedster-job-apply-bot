@@ -11,3 +11,11 @@ Evidence: the pre-review full suite passed 226 tests. Independent review identif
 The protocol fixture exercises actual ImapFlow XOAUTH2 authentication and read-only EXAMINE; token HTTP exchange is a fictional adapter, and the UI intercepts a fictional Google page. These checks do not establish actual Google consent or access to the user's Gmail. The project has no Google desktop client variables configured; the local client JSON path was requested. The user must supply their desktop client locally and complete consent before real mail acceptance.
 
 Sources checked for the implementation: [Google desktop OAuth](https://developers.google.com/identity/protocols/oauth2/native-app), [Gmail XOAUTH2 scope and protocol](https://developers.google.com/workspace/gmail/imap/xoauth2-protocol). Reusable operator steps and variations are in the [signup/mail workflow](../templates/signup-mail-acceptance.md).
+
+## Deployment evidence
+
+Upstream fetch found no new commits to merge. Main was fast-forwarded with the local private TODO note and all four untracked resume files preserved. Guarded restart on port 3002 reports runtime SHA `f7df2ca9fb6e1cb6d0584153a427bbfa6c952383`, PID 54564. Push and `git ls-remote` verified that runtime SHA on origin/main. A following documentation-only commit records this evidence without changing the running source.
+
+Backup `c34e0c6f-fec7-487d-983e-4c11ff874e1e` contains 126 files / 17,262,501 source bytes. Authentication, hashes and isolated restoration succeeded. An isolated app opened the restored stores; live and restored status, preparation, submission and job/task bindings matched the pre-restart baseline for 147 jobs and 3 tasks. The live Data & API page rendered the Google sign-in button, desktop-client importer and empty write-only secret field in a disposable headless browser, which closed in `finally`. No personal browser windows were closed.
+
+The real mailbox is still unconfigured. User-specific desktop-client details are absent from this project's environment, and Google consent has not been performed. The user was directed to the live Google setup controls and asked for the local client JSON path if available. Automated fixture success does not close real Gmail or employer acceptance.

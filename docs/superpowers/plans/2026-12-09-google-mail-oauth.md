@@ -29,10 +29,12 @@
 - [x] Wire begin/callback/status routes in `server.mjs`; add same-window Google connection controls in Data & API, excluded from autosave; optional desktop client JSON import stays in the form and is cleared before navigation.
 - [x] Exercise the callback and UI with fictional OAuth/IMAP adapters, proving no workstation browser launch, no secret persistence and preserved sender/approval settings.
 - [x] Run the relevant/full suite and one independent branch review. Resolve important findings with focused regressions; update the reusable workflow and verification notes.
-- [ ] Integrate safely, push and verify remote SHA; use guarded restart on idle port 3002 and verify health/UI. Preserve private TODO/resume files. Record remaining actual client/consent requirements without claiming a live Gmail connection.
+- [x] Integrate safely, push and verify remote SHA; use guarded restart on idle port 3002 and verify health/UI. Preserve private TODO/resume files. Record remaining actual client/consent requirements without claiming a live Gmail connection.
 
 ## Execution ledger
 
 Ruling: add persistent OAuth within Funnel rather than extracting PopCleanup's in-memory authorization. This follows the inspected connection pattern while keeping app ownership explicit. Google desktop client details may be reused if the user supplies them locally; the project currently has no matching Google client environment variables. Sender allowlists and job approval remain separate operator settings.
 
 Review fix pass: three important findings received, reproduced and corrected: cancellation ownership immediately before credential publication, authoritative UI reconciliation after Enter-save/disconnect, and independent cancellation for refresh waiters. A delayed caller now reuses an already renewed credential. Authorization replacement serializes its revision snapshot with mailbox persistence; publication linearizes at the final cancellation check before rename. Shutdown blocks new mailbox clients. No second review requested; regressions and the final full suite establish the corrected behavior.
+
+Final evidence: 229/229 tests, no skipped cases. Runtime commit `f7df2ca9fb6e1cb6d0584153a427bbfa6c952383` is merged, deployed and pushed; remote SHA and live health matched. Guarded backup/isolated restored-app checks preserved 147 jobs and 3 tasks. Deployed Google controls verified in a disposable browser that closed afterward. Real Google client configuration and consent remain required; no real mailbox authorization is claimed.
