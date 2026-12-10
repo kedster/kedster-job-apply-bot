@@ -250,8 +250,8 @@ These were implicit and belong in writing.
 | Answer bank | SHIPPED | `answer` table |
 | No-submit gate | SHIPPED | — |
 | Fallback to CDP fill | SHIPPED | — |
-| Pre-submit required assertion | **OPEN** | `trace.event.assert` |
-| Duplicate-application detection | **OPEN** (visible already-applied notices verified in Drive fixtures) | `app.error_kind = duplicate` |
+| Pre-submit required assertion | IMPLEMENTED - live acceptance pending | Mapped required fields block basic preparation; Drive blocks unresolved required controls. Value-free runner `assert` trace; same-tab recovery fixture |
+| Duplicate-application detection | IMPLEMENTED - live acceptance pending | Visible already-applied notices verified in Drive fixtures; `app.error_kind = duplicate` |
 | Trace replay | NEXT | `trace.replayable` |
 | Selector library healing | NEXT | `selector` table |
 | Confidence scoring per field | NEXT | `selector.confidence` |
@@ -263,10 +263,10 @@ These were implicit and belong in writing.
 | Feature | Status | Keeps alive via |
 | --- | --- | --- |
 | Sign-in handoff | SHIPPED | `job.state = operator_filled` |
-| Account creation (automated) | **OPEN** | `account` table |
-| Throwaway password | OPEN | `account.password_mode` |
-| Reset reminder | OPEN | `account.reset_due` |
-| IMAP code capture | OPEN | `mail` table |
+| Account creation (automated) | IMPLEMENTED - supported auth-only forms; real employer acceptance pending | `account-automation.mjs`, exact-tab and private-flow fixtures |
+| Throwaway password | IMPLEMENTED | Encrypted task/origin-bound credential; attempt persisted before input; explicit copy action |
+| Reset reminder | IMPLEMENTED | Seven-day reminder after possible attempt; attested reset and retryable encrypted-credential removal |
+| IMAP code capture | IMPLEMENTED - real mailbox configuration and connection check pending | TLS/read-only, sender/recipient/origin and UID checkpoint, expiry/ambiguity/replay limits; `mailbox.test.mjs` |
 | Session persistence check | NEXT | `account.session_seen_at` |
 | Local vault, rotation | LATER | `account.vault_ref`, `account.rotated_at` |
 

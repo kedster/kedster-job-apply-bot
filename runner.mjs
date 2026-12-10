@@ -290,6 +290,18 @@ export class Runner extends EventEmitter {
 
   taskPage(id) { return this.taskTabs.page(id) }
 
+  async retireTaskTab(id) {
+    if (this.current?.id === id) throw fail(409, 'Stop the current task before retiring its browser tab.')
+    for (const prepared of this.preparedPages.values()) if (prepared.task.id === id) prepared.stop()
+    const handoff = this.parked.get(id)
+    clearTimeout(handoff?.timer)
+    this.parked.delete(id)
+    await this.recorder?.outcome(id, 'abandoned')
+    this.taskTabs.forget(id)
+    if (this.pageTaskId === id) { await this.#stopFrames(); this.page = null; this.pageTaskId = null }
+    if (this.lastFrame?.taskId === id) this.lastFrame = null
+  }
+
   async fillSavedLogin(id) {
     const task = this.store.get(id)
     const page = this.taskPage(id)
@@ -307,15 +319,17 @@ export class Runner extends EventEmitter {
     if (!page) {
       throw Object.assign(new Error('No browser page is open for this task.'), { status: 409 })
     }
-    if (this.login?.isPrivate(id) || await browserGate(page)) {
+    const privacyEpoch = this.login?.epoch(id)
+    if (this.login?.isPrivate(id) || this.store.get(id).authPrivacy || await browserGate(page)) {
       throw Object.assign(new Error('Page capture resumes after the login handoff.'), { status: 409 })
     }
     const url = page.url()
     const snapshot = await inspectPage(page)
-    if (this.taskTabs.page(id) !== page || page.url() !== url) {
+    if (this.taskTabs.page(id) !== page || page.url() !== url || this.login?.epoch(id) !== privacyEpoch || this.login?.isPrivate(id) || this.store.get(id).authPrivacy || await browserGate(page)) {
       throw Object.assign(new Error('The page changed while it was being inspected; try again.'), { status: 409 })
     }
     await this.recorder?.snapshot(id)
+    if (this.login?.epoch(id) !== privacyEpoch || this.login?.isPrivate(id) || this.store.get(id).authPrivacy) throw fail(409, 'Page capture was cancelled for private account entry.')
     return this.pageInventories.add(id, snapshot)
   }
 
@@ -325,6 +339,7 @@ export class Runner extends EventEmitter {
 
   async correctionFields(id) {
     const page = this.trainingPage(id)
+    if (await browserGate(page)) throw fail(409, 'Corrections are hidden during account and verification entry.')
     const url = page.url()
     const snapshot = await this.capturePage(id)
     if (this.trainingPage(id) !== page || page.url() !== url || snapshot.truncated) {
@@ -340,6 +355,7 @@ export class Runner extends EventEmitter {
 
   async selectCorrection(id, token, number, value) {
     const page = this.trainingPage(id)
+    if (await browserGate(page)) throw fail(409, 'Corrections are hidden during account and verification entry.')
     const scan = this.correctionSnapshot
     if (!scan || scan.id !== id || scan.page !== page || scan.url !== page.url() || scan.token !== token) {
       throw Object.assign(new Error('The field scan is stale; scan the page again.'), { status: 409 })
@@ -432,7 +448,7 @@ export class Runner extends EventEmitter {
   trainingPage(id) {
     const task = this.store.get(id)
     const page = this.taskTabs.page(id)
-    if (this.current?.id === id || ['running', 'queued', 'awaiting_approval'].includes(task.status) || task.submitAttempted) {
+    if (task.authPrivacy || this.login?.isPrivate(id) || this.current?.id === id || ['running', 'queued', 'awaiting_approval'].includes(task.status) || task.submitAttempted) {
       throw Object.assign(new Error('Training requires a stopped task with no submission attempt.'), { status: 409 })
     }
     if (!page || new URL(page.url()).origin !== new URL(task.url).origin) {
@@ -443,11 +459,13 @@ export class Runner extends EventEmitter {
 
   async trainingFrame(id) {
     const page = this.trainingPage(id)
+    const privacyEpoch = this.login?.epoch(id)
+    if (await browserGate(page)) throw fail(409, 'Training images are hidden during account and verification entry.')
     const url = page.url()
     const before = await inspectPage(page)
     const data = await page.screenshot({ type: 'jpeg', quality: 70, encoding: 'base64' })
     const after = await inspectPage(page)
-    if (this.trainingPage(id) !== page || page.url() !== url || JSON.stringify(before) !== JSON.stringify(after) || after.truncated) {
+    if (this.trainingPage(id) !== page || page.url() !== url || this.login?.epoch(id) !== privacyEpoch || await browserGate(page) || JSON.stringify(before) !== JSON.stringify(after) || after.truncated) {
       throw new Error('The page changed or its inventory is truncated; refresh training.')
     }
     const token = randomUUID()
@@ -457,6 +475,7 @@ export class Runner extends EventEmitter {
 
   async selectTrainingField(id, x, y, frameToken) {
     const page = this.trainingPage(id)
+    if (await browserGate(page)) throw fail(409, 'Training is hidden during account and verification entry.')
     const frame = this.trainingSnapshot
     if (!frame || frame.id !== id || frame.page !== page || frame.url !== page.url() || frame.token !== frameToken) {
       throw Object.assign(new Error('The training screen is stale; refresh it.'), { status: 409 })
@@ -518,6 +537,7 @@ export class Runner extends EventEmitter {
     }
     const selection = this.trainingSelection
     const page = this.trainingPage(id)
+    if (await browserGate(page)) throw fail(409, 'Training is hidden during account and verification entry.')
     if (!selection || selection.id !== id || selection.page !== page || selection.token !== token || selection.url !== page.url()) {
       throw Object.assign(new Error('The training selection is stale; select the field again.'), { status: 409 })
     }
@@ -570,8 +590,9 @@ export class Runner extends EventEmitter {
       if (checking || this.screencast !== session || this.login?.isPrivate(taskId)) return
       checking = true
       const url = page.url()
+      const privacyEpoch = this.login?.epoch(taskId)
       try {
-        if (!await browserGate(page) && page.url() === url && this.screencast === session && !this.login?.isPrivate(taskId)) {
+        if (!await browserGate(page) && page.url() === url && this.screencast === session && !this.login?.isPrivate(taskId) && this.login?.epoch(taskId) === privacyEpoch) {
           this.#publishFrame(taskId, page, data)
         }
       } catch { /* Navigation can replace a frame before it is checked. */ }
@@ -593,14 +614,15 @@ export class Runner extends EventEmitter {
     }
     if (this.reviewCaptures.has(id)) return this.reviewCaptures.get(id)
     const capture = (async () => {
-      if (this.login?.isPrivate(id) || new URL(page.url()).origin !== new URL(task.url).origin || await browserGate(page)) {
+      const privacyEpoch = this.login?.epoch(id)
+      if (task.authPrivacy || this.login?.isPrivate(id) || new URL(page.url()).origin !== new URL(task.url).origin || await browserGate(page)) {
         throw Object.assign(new Error('Return to the application form to save a screenshot.'), { status: 409 })
       }
       const { key, title } = await reviewPageIdentity(page)
       const previous = this.reviewPages.get(id)
       const image = { id: previous?.key === key ? previous.id : randomUUID(), title, capturedAt: new Date().toISOString() }
       const bytes = await this.review.capture(page)
-      if (this.login?.isPrivate(id) || (await reviewPageIdentity(page)).key !== key || await browserGate(page)) {
+      if (task.authPrivacy || this.login?.isPrivate(id) || this.login?.epoch(id) !== privacyEpoch || this.taskTabs.page(id) !== page || new URL(page.url()).origin !== new URL(task.url).origin || (await reviewPageIdentity(page)).key !== key || await browserGate(page)) {
         throw Object.assign(new Error('The application changed during the screenshot. Try again on the current page.'), { status: 409 })
       }
       await this.review.saveImage(id, image.id, bytes)
@@ -1001,7 +1023,10 @@ export class Runner extends EventEmitter {
         else await delay(action.ms, undefined, { signal: this.pointerInterrupt.signal })
         break
       case 'screenshot': {
+        const privacyEpoch = this.login?.epoch(task.id)
+        if (task.authPrivacy || this.login?.isPrivate(task.id) || await browserGate(page)) throw new Handoff('private-account', 'Screenshots are hidden during private account verification.')
         const { data } = await this.screencast.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 })
+        if (task.authPrivacy || this.login?.isPrivate(task.id) || this.login?.epoch(task.id) !== privacyEpoch || await browserGate(page)) throw new Handoff('private-account', 'The screenshot was cancelled during private account verification.')
         this.#publishFrame(task.id, page, data)
         break
       }
@@ -1032,9 +1057,28 @@ export class Runner extends EventEmitter {
 
   async #checkGate() {
     this.#checkSession()
-    const gate = await browserGate(this.page)
+    let gate = await browserGate(this.page)
     if (gate) {
       await this.#stopFrames()
+      for (let attempt = 0; attempt < 3 && gate && this.accounts?.canAttempt(this.current, gate); attempt++) {
+        let result
+        const task = this.current, page = this.page
+        try {
+          result = await this.accounts.handle(task, page, gate, { signal: this.pointerInterrupt.signal, canWrite: () => {
+            this.#checkSession(); this.#interruptOnPointer()
+            return this.current === task && this.page === page && !task.cancelRequested && !this.#driveIntervention(task)
+          } })
+        } catch (error) {
+          this.#checkSession(); this.#interruptOnPointer()
+          if (task.cancelRequested) throw new Cancelled()
+          if (error instanceof Handoff) throw error
+          throw new Handoff(error.gate ?? gate, error.status ? error.message : 'Automatic account verification could not finish. Review the original Chrome tab before continuing.')
+        }
+        if (!result.handled) throw new Handoff(gate, result.message ?? GATE_MESSAGES[gate])
+        gate = await browserGate(this.page)
+      }
+    }
+    if (gate) {
       if (gate === 'login' && this.current?.login?.ref && this.current.driveTier !== 'T0' && this.login && !this.pointerMoved) {
         const filled = await this.login.fill(this.current, this.page, () => this.networkAllowed() && !this.pointerMoved && !this.current?.cancelRequested &&
           (!this.writerLease || !this.writerLease.error && this.writerLease.claim.expiresAt > Date.now()))
@@ -1044,10 +1088,17 @@ export class Runner extends EventEmitter {
       throw new Handoff(gate, GATE_MESSAGES[gate])
     }
     if (this.current) {
+      if (this.current.authPrivacy && !await this.accounts?.releasePrivacy(this.current, this.page)) {
+        throw new Handoff('account-review', 'The authentication result is unrecognized and remains private. Open the actual application in the original Chrome tab, then Continue.')
+      }
       // A manual-login session can precede Drive rather than park inside it.
       // End its recorder session only after the authentication gate is gone.
       await this.login?.end?.(this.current.id)
       this.login?.release(this.current.id)
+      if (!this.screencast) {
+        this.#checkSession(); this.#interruptOnPointer()
+        await this.#startFrames()
+      }
     }
     this.#checkSession()
     this.#interruptOnPointer()
@@ -1058,11 +1109,13 @@ export class Runner extends EventEmitter {
       throw new Handoff('claim-expired', 'Writer claim expired or could not renew. Review this application in Chrome.')
     }
     if (!this.networkAllowed()) throw new Handoff('session', 'Search session ended. Start a session, then choose Continue for this task.')
+    if (this.current?.driveOnly && this.contract?.funnel.driveHeld(this.current.url)) throw new Handoff('host-hold', 'This application host is on hold. Resume the host before continuing.')
   }
 
   async #park(task, handoff) {
     const { kind, message } = handoff
     const page = this.page
+    try { await this.accounts?.prepareManualChallenge(task, page, kind) } catch { this.log('Email request checkpoint is unavailable. Use manual verification or review Data & API settings.', 'warn', task.id) }
     const timer = kind === 'email' ? setTimeout(async () => {
       if (this.parked.get(task.id)?.page !== page || await browserGate(page).catch(() => null) !== 'email') return
       const overdue = 'The verification email has not been confirmed. Check spam, the address entered, or resend in Chrome. Continue after entering the code.'
@@ -1120,6 +1173,20 @@ export class Runner extends EventEmitter {
     }
     const validation = summarizeValidation(inventory)
     const unresolved = [...validation.invalid, ...validation.unknownRequired]
+    const mapped = task.actions.filter(item => item.type === 'fill').flatMap(item => item.fields ?? []).map(field => field.selector).filter(Boolean)
+    let mappedRequiredInvalid = false
+    for (const selector of mapped) {
+      const element = await this.page.$(await actionSelector(this.page, selector))
+      try {
+        if (element) for (const field of unresolved.filter(item => item.required)) {
+          if (await element.evaluate(matchesCapturedTarget, field.selector)) mappedRequiredInvalid = true
+        }
+      } finally { await element?.dispose() }
+    }
+    const requiredBlocked = mappedRequiredInvalid || validation.truncated && (task.driveOnly || mapped.length > 0) ||
+      task.driveOnly && unresolved.some(field => field.required)
+    await this.recorder?.assertRequired(task.id, { ok: !requiredBlocked,
+      unresolved: unresolved.filter(field => field.required).length, truncated: validation.truncated })
     const flagged = this.feedback?.priorityContext(task).length ?? 0
     const feedbackNotice = `Recheck ${flagged} flagged issue(s) in Feedback notes, including resolved flags.`
     if (flagged && !task.pending.includes(feedbackNotice)) task.pending.unshift(feedbackNotice)
@@ -1129,7 +1196,7 @@ export class Runner extends EventEmitter {
       if (!task.pending.includes(message)) task.pending.push(message)
     }
     await this.#saveReviewCheckpoint(task)
-    if (task.driveOnly && (validation.truncated || unresolved.some((field) => field.required))) {
+    if (requiredBlocked) {
       throw new Handoff('required-field', 'A required answer or form check needs your input. Review the flagged fields in Chrome, then choose Continue.')
     }
     if (task.driveOnly) {
@@ -1146,6 +1213,7 @@ export class Runner extends EventEmitter {
         throw new Handoff('pre-submit', 'Paused before submission. Review the page screenshots, then choose Continue when you are ready to submit in Chrome.', key)
       }
     }
+    await this.accounts?.complete(task)
     task.prepared = true
     await this.recorder?.outcome(task.id, 'blocked', true)
     await this.#notify(task, 'prepared', 'Review and submit the prepared form in Chrome.')
@@ -1279,11 +1347,11 @@ export class Runner extends EventEmitter {
     if (task.driveOnly) this.#assertDriveStart(task)
     if (handoff.page.isClosed()) throw Object.assign(new Error('The application tab was closed. Stop this handoff and queue the task again.'), { status: 409 })
     const gate = await browserGate(handoff.page)
-    if (gate) throw Object.assign(new Error(GATE_MESSAGES[gate]), { status: 409 })
+    if (gate && !this.accounts?.canAttempt(task, gate)) throw Object.assign(new Error(GATE_MESSAGES[gate]), { status: 409 })
     await this.login?.end(id)
     await this.recorder?.record(task.id, { event: 'intervention', type: 'continue' })
     if (this.parked.get(id) !== handoff || task.status !== 'awaiting_approval') return
-    this.login?.release(id)
+    if (!task.authPrivacy) this.login?.release(id)
     handoff.approvedReviewPage = handoff.reviewPageKey
     clearTimeout(handoff.timer)
     const attention = task.attention

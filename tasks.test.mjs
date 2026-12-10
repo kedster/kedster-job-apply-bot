@@ -309,11 +309,11 @@ test('explicit profile setup recovers the browser without starting a search sess
   await once(app.server, 'listening')
   t.after(() => app.close())
   const base = `http://127.0.0.1:${app.server.address().port}`
-  const opened = await fetch(`${base}/api/chrome/open`, { method: 'POST' })
-  assert.equal(opened.status, 200)
+  const opened = await Promise.all(Array.from({ length: 5 }, () => fetch(`${base}/api/chrome/open`, { method: 'POST' })))
+  assert.ok(opened.every(response => response.status === 200))
   assert.equal(recovered, 1)
   assert.equal((await (await fetch(`${base}/api/search-session`)).json()).active, false)
-  assert.ok((await app.runner.browser.pages()).some((page) => page.url().startsWith('chrome://settings/people')))
+  assert.equal((await app.runner.browser.pages()).filter((page) => page.url().startsWith('chrome://settings/people')).length, 1)
 })
 
 test('CDP attaches to an existing Chrome and disconnect leaves it running', async (t) => {
@@ -727,6 +727,40 @@ test('screen validation reports unanswered, invalid, and custom required fields'
   assert.deepEqual(validation.unknownRequired.map((field) => field.label), ['Custom choice'])
   assert.deepEqual(validation.unknownValues.map((field) => field.label), ['Custom choice'])
   assert.deepEqual(validation.alerts, ['Please check your email'])
+})
+
+test('mapped required fields block preparation and record a value-free assertion before same-tab recovery', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'required-assertion-'))
+  let submissions = 0
+  const board = createServer((req, res) => {
+    if (req.method === 'POST') submissions++
+    res.setHeader('Content-Type', 'text/html')
+    res.end('<form method="post"><label>Email<input id="email" type="email" required></label><button>Submit application</button></form>')
+  })
+  board.listen(0, '127.0.0.1')
+  await once(board, 'listening')
+  await writeFile(join(root, 'profile.json'), JSON.stringify({ values: { email: 'invalid-private-answer' } }))
+  const app = await createApp({ launch, profilePath: join(root, 'profile.json'), traceRoot: join(root, 'traces'), fieldDelay: 0 })
+  t.after(async () => { await app.close(); board.closeAllConnections(); await new Promise(done => board.close(done)); await rm(root, { recursive: true, force: true }) })
+  const task = await app.store.create({ url: `http://127.0.0.1:${board.address().port}/`, autoQueue: true,
+    actions: [{ type: 'open' }, { type: 'fill', fields: [{ selector: '#email', profileKey: 'email' }] }, { type: 'submit' }] })
+  await app.runner.start()
+  assert.equal(task.prepared, false)
+  assert.equal(task.status, 'awaiting_approval')
+  const original = app.runner.taskPage(task.id)
+  const trace = await app.runner.recorder.review(task)
+  const steps = join(root, 'traces', '127.0.0.1', trace.meta.id, 'steps.jsonl')
+  let entries = (await readFile(steps, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.ok(entries.some(e => e.event === 'assert' && e.source === 'runner' && e.ok === false && e.scope === 'required-fields'))
+  assert.equal(await app.runner.recorder.record(task.id, { event: 'assert', ok: true }, 'operator'), undefined)
+  await original.$eval('#email', e => { e.value = 'fictional@example.test' })
+  await app.runner.approve(task.id)
+  await until(() => task.prepared)
+  assert.equal(app.runner.taskPage(task.id), original)
+  entries = (await readFile(steps, 'utf8')).trim().split('\n').map(JSON.parse)
+  assert.ok(entries.some(e => e.event === 'assert' && e.ok === true))
+  assert.doesNotMatch(JSON.stringify(entries.filter(e => e.event === 'assert')), /invalid-private-answer|fictional@example.test/)
+  assert.equal(submissions, 0)
 })
 
 test('manual review includes live invalid and uncertain required fields', async (t) => {

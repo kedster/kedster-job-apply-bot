@@ -209,17 +209,22 @@ export class TaskStore extends EventEmitter {
     if (task.status === 'running' || task.status === 'awaiting_approval') {
       throw Object.assign(new Error('Stop the task before editing it.'), { status: 409 })
     }
+    let cleanupCredentials = false
     if (patch.title !== undefined) task.title = text(patch.title, 'title', 200)
     if (patch.url !== undefined) {
       const url = assertHttpUrl(patch.url)
       if (task.url !== url) {
         delete task.pageCopies
+        delete task.mailChallenge
         // Explicitly invalidate the old tab and legacy claim fallback, without closing it.
         if (!preserveApplicationTab || !sameApplication(task.url, url)) task.browserTargetId = null
       }
-      if (task.login && new URL(task.url).origin !== new URL(url).origin) {
-        await this.forgetLogin?.(task)
+      if (new URL(task.url).origin !== new URL(url).origin && (task.login || task.account || task.authPrivacy)) {
+        task.credentialCleanup = [...new Set([...(task.credentialCleanup ?? []), task.login?.ref, task.account?.ref, task.account?.cleanupRef].filter(Boolean))]
+        cleanupCredentials = true
         delete task.login
+        delete task.account
+        delete task.authPrivacy
       }
       task.url = url
     }
@@ -236,6 +241,7 @@ export class TaskStore extends EventEmitter {
     }
     task.updatedAt = new Date().toISOString()
     await this.#changed(task)
+    if (cleanupCredentials) await this.forgetLogin?.(task)
     return task
   }
 

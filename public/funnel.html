@@ -304,6 +304,7 @@ const href = (path,text,cls='') => '<a class="'+cls+'" href="'+esc(path)+'">'+es
 const external = (url, label, cls='') => safeURL(url) ? '<a class="'+cls+'" href="'+esc(safeURL(url))+'" target="_blank" rel="noopener noreferrer" title="'+esc(url)+'">'+esc(label ?? url)+'</a>' : '<span class="'+cls+'">'+esc(url)+'</span>';
 const pill = (id, name = statusName(id)) => '<span class="pill" style="--accent:'+accent(id)+'">'+esc(name)+'</span>';
 const jobPill = job => pill(job.status, job.stage==='Needs Account'?'Needs Account':statusName(job.status));
+const jobAccount = job => taskCache.find(task=>task.id===job.taskId)?.account;
 const chevron = icon('down');
 const chip = text => text ? '<span class="chip">'+esc(text)+'</span>' : '';
 const entry = (label, name, value = '', options = {}) => '<label class="entry '+(options.wide?'wide':'')+'"><span>'+esc(label)+'</span>' +
@@ -666,7 +667,8 @@ function card(job) {
     '<div><div class="company" title="'+esc(job.company)+'">'+esc(job.company || 'Company unspecified')+'</div>'+
     '<h3>'+href(jobPath(job.id),job.title,full?'break':'title-clamp')+'</h3>'+
     button(full?'Show less':'+ more','title',{id:job.id},'ghost fields-toggle').replace('<button ','<button '+(full?'':'hidden ')+'data-title-more aria-expanded="'+full+'" ')+'</div>'+
-    '<div class="chips">'+tierBadge(hostInfo(job).tier)+[job.location,job.remote?'Remote':'',job.source].map(chip).join('')+claimBadge(job)+'</div>'+
+    '<div class="chips">'+tierBadge(hostInfo(job).tier)+[job.location,job.remote?'Remote':'',job.source].map(chip).join('')+claimBadge(job)+
+    (jobAccount(job)?.passwordMode==='temporary'&&Date.parse(jobAccount(job).resetDue)<=Date.now()?chip('Password reset due'):'')+'</div>'+
     external(job.url,job.url,'url url-clamp')+
     (job.missing.length?'<p class="reason">Blocked: missing '+esc(job.missing.map(field => field.label ?? field).join(', '))+'.</p>':'')+
     (job.status==='human'?escalationRow(job,false):'')+(job.status==='running'?cardRunInfo(job):'')+
@@ -869,6 +871,10 @@ function jobView(job) {
       '<li><span>'+esc(event.label??event.status??'Updated')+'</span><time class="time muted">'+esc(stamp(event.at??event.time))+'</time></li>').join('')+'</ul></section>'+
     '<section class="panel stack"><h2 class="label">Résumé</h2><div class="row split"><span>'+esc(resume?.name || (job.resumeId?'Attached résumé':'Using default résumé'))+'</span>'+
     href('#/resume-pick/'+encodeURIComponent(job.id),'Choose résumé','control')+'</div></section>'+
+    (jobAccount(job)?'<section class="panel stack"><h2 class="label">Applicant account</h2><p>'+esc(jobAccount(job).status??'Review account in Chrome')+'</p>'+
+      (jobAccount(job).passwordMode==='temporary'?'<p class="muted">'+(jobAccount(job).resetDue?'Temporary password saved. Reset it on the employer site by '+esc(stamp(jobAccount(job).resetDue))+'.':'Temporary credential prepared. Signup is not confirmed yet.')+'</p><div class="actions">'+
+        button('Copy temporary password','account-copy',{id:job.id})+(jobAccount(job).attemptedAt?button('I reset this password','account-reset',{id:job.id}):'')+'</div><p class="muted">Confirm reset only after changing it on the employer site. This removes the saved temporary credential.</p>':'<p class="muted">Password reset recorded '+esc(stamp(jobAccount(job).resetAt))+'. Record the new working login in Workstation job tools if you want to reuse it.</p>')+
+      (jobAccount(job).cleanupRef?button('Retry credential cleanup','account-reset',{id:job.id}):'')+'</section>':'')+
     '<form class="panel stack" data-form="notes" data-id="'+esc(job.id)+'"><h2 class="label">Notes</h2>'+
     entry('Application notes','notes',store.ui.drafts['notes:'+job.id]?.notes ?? job.notes,{area:true})+
     '<div><button type="submit">Save notes</button></div></form></div></div></div></section>';
@@ -1043,6 +1049,7 @@ const settingsNames = [['general','General'],['bridge','Bridge'],['data','Data &
 function dataSettingsView() {
   if (!native) return empty('Open FUNNEL in the workstation to configure API connections.');
   const data=importSettings;
+  const accounts=data?.accounts, mail=accounts?.mail;
   return '<form class="stack" data-form="data-settings"><h3>Kedster import</h3>'+
     entry('MCP endpoint','endpoint',data?.kedster.endpoint??'',{type:'url',placeholder:'http://127.0.0.1:3001/mcp'})+
     '<label class="entry"><span>Job-client token · '+(data?.kedster.tokenConfigured?'Configured':'Unset')+'</span><input type="password" name="token" autocomplete="new-password" placeholder="Leave blank to preserve the current token"></label>'+
@@ -1051,7 +1058,20 @@ function dataSettingsView() {
     href('#/settings/bridge','Session bridge','control')+href('#/import/auto','Auto-import','control')+'</div>'+
     '<dl class="stack"><div><dt class="label">API and events</dt><dd class="mono break">'+esc(location.origin+'/api')+' · '+esc(data?.api?.eventsPath??'/api/events')+'</dd></div>'+
     '<div><dt class="label">Data and profile</dt><dd class="mono break">'+esc(data?.api?.dataFile??'—')+' · '+esc(data?.api?.profilePath??'—')+'</dd></div>'+
-    '<div><dt class="label">OpenAI</dt><dd>'+ (data?.api?.openAIConfigured?'Configured in the workstation environment':'Key unset in the workstation environment')+'</dd></div></dl></section>';
+    '<div><dt class="label">OpenAI</dt><dd>'+ (data?.api?.openAIConfigured?'Configured in the workstation environment':'Key unset in the workstation environment')+'</dd></div></dl></section>'+
+    '<form class="stack" data-form="account-settings"><h3>Account automation</h3><p class="muted">Signup runs only on approved application hosts. CAPTCHA, consent and unsupported forms need your input.</p>'+
+    '<label class="row"><input type="checkbox" name="signupEnabled" '+(accounts?.signup?.enabled?'checked':'')+'> Enable automatic signup</label>'+
+    entry('Approved signup hosts (one per line)','signupHosts',accounts?.signup?.hosts?.join('\n')??'',{area:true,placeholder:'careers.example.com'})+
+    '<h3>Email verification · IMAP</h3><p class="muted">Use an IMAP app password or OAuth access token. Signing into Google in Chrome does not configure mailbox access. Stored credentials are write-only.</p>'+
+    '<label class="row"><input type="checkbox" name="mailEnabled" '+(mail?.enabled?'checked':'')+'> Retrieve matching verification codes</label>'+
+    '<div class="field-grid">'+entry('IMAP host','mailHost',mail?.host??'',{placeholder:'imap.gmail.com'})+entry('TLS port','mailPort',mail?.port??993,{type:'number'})+
+    entry('IMAP username','mailUsername',mail?.username??'')+entry('Mailbox folder','mailFolder',mail?.folder??'INBOX')+'</div>'+
+    '<label class="entry"><span>App password · '+(mail?.credentialSet?'Credential configured':'Credential unset')+'</span><input type="password" name="mailPassword" autocomplete="new-password" placeholder="Leave blank to preserve the saved credential"></label>'+
+    '<label class="entry"><span>OAuth access token (alternative)</span><input type="password" name="mailAccessToken" autocomplete="new-password" placeholder="Use either a password or an access token"></label>'+
+    entry('Sender rules (application host = allowed email addresses or exact sender domains)','mailRules',Object.entries(mail?.rules??{}).map(([host,senders])=>host+' = '+senders.join(', ')).join('\n'),{area:true,placeholder:'careers.example.com = confirm@example.com'})+
+    '<p class="muted">Codes must match the current application host rule, applicant email and recent challenge. Ambiguous, stale and previously used messages stay for manual review. The mailbox is opened read-only.</p>'+
+    '<div class="row"><button type="submit" class="primary">Save account settings</button>'+button('Test saved mailbox connection','mailbox-test')+
+      (mail?.credentialSet?button('Disconnect saved mailbox','mailbox-disconnect',{},'danger'):'')+'</div></form>';
 }
 function renderModal(route) {
   if (route.name==='digest') {
@@ -2372,6 +2392,19 @@ const actions={
     element.closest('form').remove();
   },
   'bank-required':()=>{draft('bank').required=!draft('bank').required;save();repaint();},
+  'mailbox-test':async()=>{await api('/api/account-settings/test','POST',{},20000);notify('Mailbox connection verified · read-only.');},
+  'mailbox-disconnect':async()=>{setImportSettings({accounts:await api('/api/account-settings','PATCH',{mail:{enabled:false,clearCredential:true}})});repaint();notify('Mailbox disconnected. Stored credential removed.');},
+  'account-copy':async element=>{
+    const job=getJob(element.dataset.id);
+    const credential=await api(tasksAPI(job.taskId,'/account'),'POST',{operation:'reveal'});
+    await navigator.clipboard.writeText(credential.password);
+    notify('Temporary password copied.');
+  },
+  'account-reset':async element=>{
+    const job=getJob(element.dataset.id);
+    await api(tasksAPI(job.taskId,'/account'),'POST',{operation:'reset-completed',confirmed:true});
+    await syncWorkstation(false,false);repaint();notify('Password reset recorded. Temporary credential removed.');
+  },
   'bank-edit':element=>{
     const item=store.answers.find(answer=>answer.key===element.dataset.id);
     store.ui.drafts.bank={...item,overrides:Object.entries(item.overrides??{}).map(([site,value])=>site+'='+value).join('\n')};save();repaint();
@@ -2435,6 +2468,20 @@ const forms={
     if (values.token.trim()) kedster.token=values.token.trim();
     setImportSettings(await api(importSettingsPath,'PATCH',{kedster}));
     repaint();notify('Kedster connection saved.');
+  },
+  'account-settings':async(form,values)=>{
+    const hosts=values.signupHosts.split(/[\n,]/).map(value=>value.trim()).filter(Boolean);
+    const rules={};
+    for (const line of values.mailRules.split(/\r?\n/).map(value=>value.trim()).filter(Boolean)) {
+      const index=line.indexOf('=');
+      if (index<1) throw Error('Use application-host = sender@example.com for each sender rule.');
+      rules[line.slice(0,index).trim()]=line.slice(index+1).split(',').map(value=>value.trim()).filter(Boolean);
+    }
+    const mail={enabled:values.mailEnabled==='on',host:values.mailHost.trim(),port:Number(values.mailPort),username:values.mailUsername.trim(),folder:values.mailFolder.trim(),rules};
+    if (values.mailPassword) mail.password=values.mailPassword;
+    if (values.mailAccessToken) mail.accessToken=values.mailAccessToken;
+    const result=await api('/api/account-settings','PATCH',{signup:{enabled:values.signupEnabled==='on',hosts},mail});
+    form.reset();setImportSettings({accounts:result});repaint();notify('Account and verification settings saved. Apply them with Resume on a waiting job.');
   },
   'csv-text':(form,values)=>{
     const data=draft('csv');data.text=values.text;data.preview=values.text;data.mapping={};save();repaint();
@@ -2514,7 +2561,7 @@ document.addEventListener('input',event=>{
   const input=event.target;
   if (input.id==='board-search') {filterState().query=input.value;save();repaint();return;}
   const form=input.closest('form[data-form]');
-  if (form && input.name && !['general','bridge','rename','data-settings'].includes(form.dataset.form)) {draft(formKey(form))[input.name]=input.value;save();}
+  if (form && input.name && !['general','bridge','rename','data-settings','account-settings'].includes(form.dataset.form)) {draft(formKey(form))[input.name]=input.value;save();}
 });
 document.addEventListener('focusout',event=>{
   if (event.target.name==='url' && event.target.closest('[data-form=add]')) {

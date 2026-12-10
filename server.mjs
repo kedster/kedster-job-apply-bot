@@ -27,6 +27,8 @@ import { ApplicationReview } from './application-review.mjs'
 import { configuredDiscoveryProxies, createConnectionStrategy, searchPublicPosting } from './connection-strategy.mjs'
 import { LoginVault } from './login-vault.mjs'
 import { LoginWorkflow } from './login-workflow.mjs'
+import { Mailbox } from './mailbox.mjs'
+import { AccountAutomation } from './account-automation.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 256 * 1024
@@ -88,6 +90,9 @@ export const API_DESCRIPTION = {
     'POST /api/tasks/:id/pause | manual-step': 'Pause the current application or remember a completed manual step for future reruns of this task.',
     'GET|POST /api/tasks/:id/trace': 'Read the latest application trace, save an operator field mapping, or request template promotion.',
     'POST /api/tasks/:id/login': 'Record or fill a login in the task’s Chrome tab, or record a signup failure.',
+    'GET|PATCH /api/account-settings': 'Configure approved automatic-signup hosts and verified-TLS IMAP with per-application sender rules. Mailbox credentials are encrypted and write-only.',
+    'POST /api/account-settings/test': 'Open the configured IMAP mailbox read-only and check its connection.',
+    'POST /api/tasks/:id/account': 'Reveal a saved temporary credential on explicit request, or attest that its password was reset and remove the temporary credential.',
     'POST /api/queue/start | pause': 'Start or pause the sequential queue.',
     'GET /api/search-session': 'Current job-site session and application preparation limit.',
     'POST /api/search-session/start | end': 'Open or close the workstation search session.',
@@ -130,7 +135,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
+export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, mailClientFactory, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
   const startedAt = new Date().toISOString()
   const runningBuild = typeof buildSha === 'string' && /^[a-f0-9]{40}$/.test(buildSha) ? buildSha : null
   let searchSessionActive = !manualSearchSession
@@ -156,6 +161,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   }
   const pacer = new ApplicationPacer(dataFile && resolve(dirname(dataFile), 'application-pacing.json'), applicationLimit)
   const reviewTabs = new ChromeTabs()
+  const profileTabs = new ChromeTabs()
   let focusRequest = 0
   const focusChrome = async (openTab) => {
     const request = ++focusRequest
@@ -168,8 +174,20 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   const login = new LoginWorkflow({ store, vault: new LoginVault(dataFile && resolve(dirname(dataFile), 'login-vault')),
     pageForTask: (id) => runner.taskPage(id), stopTask: (id) => runner.stop(id) })
   runner.login = login
-  store.forgetLogin = (task) => login.change(() => login.forget(task))
-  if (recorder) recorder.isPrivate = (id) => login.isPrivate(id)
+  const mailbox = new Mailbox({ file: dataFile && resolve(dirname(dataFile), 'account-settings.json'), clientFactory: mailClientFactory })
+  await mailbox.load()
+  const accounts = new AccountAutomation({ mailbox, vault: login.vault, store, profilePath: runner.profilePath, privacy: login, verifyWaitMs: emailWait })
+  runner.accounts = accounts
+  for (const task of store.list()) {
+    if (task.authPrivacy) login.protect(task.id)
+    if (task.credentialCleanup?.length) await login.forget(task).catch(() => runner.log('Retired credential cleanup remains pending.', 'warn', task.id))
+    if (task.account?.cleanupRef) await accounts.resetCompleted(task.id, true).catch(() => runner.log('Temporary credential cleanup remains pending.', 'warn', task.id))
+  }
+  store.forgetLogin = (task) => login.change(async () => { await runner.retireTaskTab(task.id); await login.forget(task) })
+  if (recorder) {
+    recorder.isPrivate = (id) => login.isPrivate(id) || Boolean(store.list().find(task => task.id === id)?.authPrivacy)
+    recorder.privacyEpoch = (id) => login.epoch(id)
+  }
   const startRunner = () => { if (searchSessionActive) runner.start() }
   const rateLimitNotice = (url) => {
     if (!searchSessionActive) return { status: 'unverified', detail: sessionMessage, retryable: true, deferred: true }
@@ -400,7 +418,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     }
     return { task: store.get(task.id), job: funnel.get(id) }
   }
-  const importSettings = () => ({ ...imports.status(), api: {
+  const importSettings = () => ({ ...imports.status(), accounts: mailbox.status(), api: {
     path: '/api', eventsPath: '/api/events', dataFile: dataFile ?? null, profilePath: profilePath ?? 'profile.json',
     openAIConfigured: Boolean(process.env.OPENAI_API_KEY), aiAssist, searchSession: searchSession()
   } })
@@ -627,6 +645,9 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   async function route(request, response, url) {
     const { method } = request
     const path = url.pathname
+    if (path === '/api/account-settings' && method === 'GET') return send(response, 200, mailbox.status())
+    if (path === '/api/account-settings' && method === 'PATCH') return send(response, 200, await mailbox.update(await readBody(request, 64 * 1024)))
+    if (path === '/api/account-settings/test' && method === 'POST') return send(response, 200, await mailbox.check())
     if (method === 'GET' && path === '/workstation') return send(response, 200, workstationToolsHtml, 'text/html; charset=utf-8')
     if (method === 'GET' && ['/', '/index.html', '/funnel'].includes(path)) {
       if (path !== '/funnel' && url.searchParams.has('jobTools')) {
@@ -640,6 +661,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       schema: 1, name: 'job-apply-bot', status: 'ok', buildSha: runningBuild, startedAt, pid: process.pid,
       chrome: { connected: Boolean(runner.browser?.connected), endpoint: 'http://localhost:9222' },
       extensionClaims: { configured: Boolean(extensionClaims?.extensionId && extensionClaims?.token) },
+      accounts: { signupEnabled: mailbox.status().signup.enabled, mailEnabled: mailbox.status().mail.enabled, mailCredentialSet: mailbox.status().mail.credentialSet },
       jobs: funnel.list().length, tasks: store.list().length
     })
     if (method === 'GET' && path === '/api/state') {
@@ -649,11 +671,10 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     if (method === 'POST' && path === '/api/chrome/open') {
       await focusChrome(async () => {
         const browser = await runner.getBrowser({ reopen: true })
-        const current = (await browser.pages()).find((page) => page.url().startsWith(CHROME_PROFILE_URL))
-        if (current) return current
-        const page = await browser.newPage({ background: true })
-        await page.goto(CHROME_PROFILE_URL, { waitUntil: 'domcontentloaded' })
-        return page
+        return profileTabs.open('workstation-profile', browser, {
+          restore: async () => (await browser.pages()).find(page => page.url().startsWith(CHROME_PROFILE_URL)),
+          initialize: page => page.goto(CHROME_PROFILE_URL, { waitUntil: 'domcontentloaded' })
+        })
       })
       return send(response, 200, { ok: true })
     }
@@ -836,6 +857,14 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
           startRunner()
           return send(response, 202, task)
         }
+        if (verb === 'account') {
+          const body = await readBody(request, 2048)
+          if (body.operation === 'reveal') return send(response, 200, await accounts.reveal(id))
+          if (body.operation !== 'reset-completed') throw Object.assign(new Error('Choose a supported account operation.'), { status: 400 })
+          const job = funnel.list().find(job => job.taskId === id)
+          if ((await contract.activeClaims()).some(claim => claim.jobId === (job?.id ?? id))) throw driveError('Stop the active account writer before recording a password reset.')
+          return send(response, 200, await accounts.resetCompleted(id, body.confirmed))
+        }
         if (verb === 'stop') {
           await runner.stop(id)
           return send(response, 200, store.get(id))
@@ -905,7 +934,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     server.closeAllConnections?.()
     await new Promise((done) => server.close(done))
   }
-  return { server, store, runner, funnel, contract, close }
+  return { server, store, runner, funnel, contract, mailbox, accounts, close }
 }
 
 async function main() {

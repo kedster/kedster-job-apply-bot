@@ -11,7 +11,7 @@
     "apply": "node --env-file-if-exists=.env apply.mjs",
     "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test --test-concurrency=2 --test-timeout=60000 demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs backlog-provenance.test.mjs location-picker.test.mjs account-handoff.test.mjs backup.test.mjs manual-confirmation.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
+    "test": "node --test --test-concurrency=2 --test-timeout=60000 demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs backlog-provenance.test.mjs location-picker.test.mjs account-handoff.test.mjs account-automation.test.mjs mailbox.test.mjs backup.test.mjs manual-confirmation.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
     "test:g3": "node --test manual-confirmation.test.mjs",
     "test:workflow": "node --test funnel-workflow.test.mjs",
     "test:contract": "node --test contract.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs",
@@ -20,6 +20,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "imapflow": "2.12.2",
+    "mailparser": "3.15.4",
     "marked": "18.4.0",
     "puppeteer": "^26.0.0"
   }

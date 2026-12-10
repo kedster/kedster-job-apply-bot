@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { fieldDescriptor, resolveField } from './resolver.mjs'
 import { inspectPage } from './page-inventory.mjs'
 import { versionRecord, versionRecords } from './record-schema.mjs'
+import { browserGate } from './browser-gates.mjs'
 
 const cleanHost = (url) => {
   const host = encodeURIComponent(new URL(url).hostname)
@@ -204,15 +205,27 @@ export class Recorder {
     if (run) run.source = value
   }
 
+  assertRequired(taskId, { ok, unresolved, truncated }) {
+    const run = this.runs.get(taskId)
+    if (!run) return
+    const entry = { schema: 1, index: ++run.index, timestamp: new Date().toISOString(),
+      event: 'assert', source: 'runner', scope: 'required-fields', ok: ok === true,
+      unresolved: Number.isSafeInteger(unresolved) && unresolved >= 0 ? unresolved : 0,
+      truncated: truncated === true }
+    return this.write(run, () => appendFile(join(run.dir, 'steps.jsonl'), JSON.stringify(entry) + '\n'))
+  }
+
   async snapshot(taskId) {
     const run = this.runs.get(taskId)
     if (!run?.page || run.page.isClosed() || this.isPrivate?.(taskId)) return
+    const privacyEpoch = this.privacyEpoch?.(taskId)
     const index = ++run.snapshots
     const frames = run.page.frames()
     await Promise.all(frames.map(async (frame, offset) => {
       const frameUrl = URL.canParse(frame.url()) ? new URL(frame.url()) : null
       const html = await frame.evaluate(sanitizedSnapshot, Boolean(run.submitObserved) || frameUrl?.hostname !== run.meta.host).catch(() => null)
-      if (html) await this.write(run, () => writeFile(join(run.dir, 'snapshots', `${index}-${offset}.html`), html))
+      if (html && !this.isPrivate?.(taskId) && this.privacyEpoch?.(taskId) === privacyEpoch) await this.write(run, () =>
+        !this.isPrivate?.(taskId) && this.privacyEpoch?.(taskId) === privacyEpoch ? writeFile(join(run.dir, 'snapshots', `${index}-${offset}.html`), html) : undefined)
     }))
   }
 
@@ -319,7 +332,9 @@ export class Recorder {
     if (body?.operation === 'map' || body?.operation === 'promote') {
       if (['queued', 'running'].includes(task.status)) throw new Error('Wait for the active fill to stop before reviewing its trace.')
       if (!run?.page || run.meta.id !== trace.meta.id || run.page.isClosed()) throw new Error('Open the captured application tab before validating a mapping.')
+      if (this.isPrivate?.(task.id) || await browserGate(run.page) || new URL(run.page.url()).origin !== new URL(task.url).origin) throw new Error('Return to the public application form before reviewing a mapping.')
       const snapshot = await inspectPage(run.page)
+      if (this.isPrivate?.(task.id) || await browserGate(run.page)) throw new Error('Trace review was cancelled for private account entry.')
       if (snapshot.truncated || new URL(run.page.url()).hostname !== trace.meta.host) throw new Error('Return to the captured application form before reviewing its mapping.')
       const live = fieldsIn(snapshot)
       if (body.operation === 'map') {
