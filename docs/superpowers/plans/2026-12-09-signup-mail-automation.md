@@ -49,7 +49,7 @@ Files: `server.mjs`, `public/funnel.html`, `public/index.html` if necessary, UI 
 
 - [x] Run signup → real local IMAP code retrieval → verify → required-field validation → prepared application; assert zero employer-application submissions and exact tab continuity.
 - [x] Record variation matrix and reusable template, update TODO to actual implementation status, run the full suite and independent review, resolve important findings with red/green tests.
-- [ ] Merge/push/deploy with guarded encrypted backup. Verify health SHA, actual isolated restore of live stores and unchanged live outcomes. Surface any external credentials still missing; keep G2/G3 for the following pilot phase.
+- [x] Merge/push/deploy with guarded encrypted backup. Verify health SHA, actual isolated restore of live stores and unchanged live outcomes. Surface any external credentials still missing; keep G2/G3 for the following pilot phase.
 
 ## Execution ledger
 
