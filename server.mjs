@@ -1,3 +1,4 @@
+import { createCoverLetterMonitor } from './deploy/managed-coverletter.mjs'
 import { collectJobs, jobsToCsv } from './collector.mjs'
 import { defaultDiscover } from './discovery.mjs'
 import { ApplicationPacer } from './pacing.mjs'
@@ -138,7 +139,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, mailClientFactory, googleTokenRequester, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
+export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, mailClientFactory, googleTokenRequester, coverLetterManagedPath, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
   const startedAt = new Date().toISOString()
   const runningBuild = typeof buildSha === 'string' && /^[a-f0-9]{40}$/.test(buildSha) ? buildSha : null
   let searchSessionActive = !manualSearchSession
@@ -682,6 +683,7 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
       schema: 1, name: 'job-apply-bot', status: 'ok', buildSha: runningBuild, startedAt, pid: process.pid,
       chrome: { connected: Boolean(runner.browser?.connected), endpoint: 'http://localhost:9222' },
       extensionClaims: { configured: Boolean(extensionClaims?.extensionId && extensionClaims?.token) },
+      coverLetter: coverLetter.status(),
       accounts: { signupEnabled: mailbox.status().signup.enabled, mailEnabled: mailbox.status().mail.enabled, mailCredentialSet: mailbox.status().mail.credentialSet },
       jobs: funnel.list().length, tasks: store.list().length
     })
@@ -944,7 +946,11 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
     }
   })
 
+  const coverLetter = createCoverLetterMonitor({ managed: coverLetterManagedPath })
+  void coverLetter.check()
+
   const close = async () => {
+    coverLetter.close()
     googleMail.close()
     mailbox.close()
     clearInterval(claimReaper)
@@ -965,6 +971,7 @@ async function main() {
   const app = await createApp({
     dataFile: resolve(process.env.DATA_FILE ?? 'data/tasks.json'),
     traceRoot: resolve('traces'),
+    coverLetterManagedPath: process.env.COVERLETTER_MANAGED_PATH,
     profilePath: process.env.PROFILE ?? 'profile.json',
     extensionClaims: { extensionId: process.env.WORKSTATION_CLAIM_EXTENSION_ID, token: process.env.WORKSTATION_CLAIM_TOKEN },
     reopenBrowser: openWorkstationChrome,

@@ -195,3 +195,38 @@ Generated question drafts now retain a downloadable text artifact with the provi
 `npm test` also covers the task store, workstation API and job funnel (`funnel.test.mjs` uses a local fixture server and never contacts an employer, including 1,000 jobs queued and 1,001 rejected). In sandboxes without Chrome user namespaces run `CI_NO_SANDBOX=1 npm test`. It runs a local browser fixture covering profile fields, a résumé attachment, a stubbed draft, a sensitive question left for manual review, and submission confirmation. It uses no OpenAI key and sends no employer application.
 
 The Greenhouse URL parser and sensitive-question classifier come from [Career Ops](https://github.com/career-ops-hq/career-ops). See [upstream sources and license](upstream/SOURCE.md).
+
+### Managed cover-letter extension
+
+The Workstation owns the job-only browser package. Build it from an authorized
+local CoverLetterAI extension so the older backend, history, social tools and
+private settings are not imported or modified:
+
+```text
+node deploy/managed-coverletter.mjs stage data/coverletter-managed <local-extension-directory>
+node deploy/managed-coverletter.mjs check data/coverletter-managed
+```
+
+Set `COVERLETTER_MANAGED_PATH` to the absolute managed directory in the local
+Workstation deployment. The server then checks the bundle at startup and every
+30 seconds, rebuilding missing bundled files from the approved local snapshot
+only. Edited files and damaged baselines require review; no browser, account,
+draft state or application is changed by recovery. The lease-owning browser
+writer still fails closed when it cannot reach its claim gateway. Never expose
+the managed directory or commit it to a public repository.
+
+`GET /api/health` exposes a sanitized `coverLetter` state and timestamps for
+the KedsterMCP app status display. This observes files, not Chrome loading,
+pairing, or model availability. A newly loaded extension has its own Chrome
+identity and local storage: use the dedicated test profile to measure the
+new ID, configure the matching claim gateway and re-pair with locally managed
+credentials before cutover. Do not enable a second writer on a live application.
+Keep the old profile/state available for rollback and the original extension
+available for non-job functions. Validate the test profile with:
+
+```text
+node integration/managed-coverletter.mjs
+```
+
+The smoke test reads `COVERLETTER_EXTENSION_SOURCE` and uses only a loopback
+fixture. It never opens an employer site or submits an application.
