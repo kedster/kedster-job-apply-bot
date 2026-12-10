@@ -7,11 +7,12 @@ export function verificationMessage({ uid = 1, code = '482619', recipient = 'fic
   return { uid, source, receivedAt }
 }
 
-export async function startImapFixture({ messages = [], stallSearch = false, rejectLogin = false, expectedUser = 'fictional@example.test', expectedPassword = 'SYNTHETIC_APP_PASSWORD' } = {}) {
+export async function startImapFixture({ messages = [], stallSearch = false, rejectLogin = false, expectedUser = 'fictional@example.test', expectedPassword = 'SYNTHETIC_APP_PASSWORD', expectedAccessToken } = {}) {
   const commands = [], sockets = new Set()
   const server = createServer(socket => {
     sockets.add(socket); socket.on('close', () => sockets.delete(socket)); socket.on('error', () => {})
-    socket.write('* OK [CAPABILITY IMAP4rev1] Fictional IMAP ready\r\n')
+    const capabilities = 'IMAP4rev1' + (expectedAccessToken ? ' AUTH=XOAUTH2 SASL-IR' : '')
+    socket.write(`* OK [CAPABILITY ${capabilities}] Fictional IMAP ready\r\n`)
     let buffer = ''
     socket.on('data', chunk => {
       buffer += chunk.toString('utf8')
@@ -24,7 +25,13 @@ export async function startImapFixture({ messages = [], stallSearch = false, rej
         const command = verb.toUpperCase()
         commands.push(command === 'UID' ? 'UID ' + rest.split(' ')[0].toUpperCase() : command)
         const done = text => socket.write(`${tag} OK ${text}\r\n`)
-        if (command === 'CAPABILITY') { socket.write('* CAPABILITY IMAP4rev1\r\n'); done('capability') }
+        if (command === 'CAPABILITY') { socket.write(`* CAPABILITY ${capabilities}\r\n`); done('capability') }
+        else if (command === 'AUTHENTICATE' && expectedAccessToken) {
+          const [mechanism, encoded] = rest.split(' ')
+          const value = Buffer.from(encoded ?? '', 'base64').toString('utf8')
+          if (rejectLogin || mechanism !== 'XOAUTH2' || value !== `user=${expectedUser}\x01auth=Bearer ${expectedAccessToken}\x01\x01`) socket.write(`${tag} NO [AUTHENTICATIONFAILED] rejected\r\n`)
+          else done('authenticated')
+        }
         else if (command === 'LOGIN') {
           const parts = [...rest.matchAll(/"((?:\\.|[^"])*)"|([^\s]+)/g)].map(match => match[1] === undefined ? match[2] : match[1].replace(/\\(.)/g, '$1'))
           if (rejectLogin || parts[0] !== expectedUser || parts[1] !== expectedPassword) socket.write(`${tag} NO [AUTHENTICATIONFAILED] rejected\r\n`)

@@ -1,5 +1,7 @@
 # Signup and mailbox readiness - December 9, 2026
 
+Follow-up: the [persistent Google authorization phase](2026-12-09-google-mail-oauth.md) adds same-tab Google sign-in and encrypted token refresh. References below to unimplemented refresh describe the initial 214-test checkpoint. Real client configuration, consent and employer acceptance remain separate evidence.
+
 The user requires signup and IMAP automation before the employer pilot. Implementation runs inside the existing claim, task tab and writer lifecycle. The approved Funnel layout is preserved; configuration is in Data & API and account/reset status is on the job record.
 
 Twenty account/browser cases and ten real-protocol IMAP cases cover signup, verification, generated login, automatic form submission during input, same-tab recovery, required consent, T0, ambiguous and mixed forms, cross-origin/base overrides, CAPTCHA, substituted password controls, settings/lease/host revocation, privacy during Park and capture races, origin retirement and retryable reset cleanup. The IMAP tests cover encryption/write-only status, read-only MIME fetch, exact sender/recipient, request UID and mailbox-generation boundaries, serialized origin-bound OTP headers, stale/replayed/ambiguous/oversized/overflow messages, auth failure, revocation and cancellation. UI tests confirm secrets do not enter localStorage.

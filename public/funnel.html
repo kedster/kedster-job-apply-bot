@@ -511,7 +511,7 @@ function railView(view) {
     '<button class="nav-item" data-action="close-app" title="Close">'+icon('close')+'<span>Close</span></button></div>';
   if (rail.dataset.markup !== children) { rail.innerHTML = children; rail.dataset.markup = children; }
 }
-function renderRoute({force = false, keepScroll = false} = {}) {
+function renderRoute({force = false, keepScroll = false, replaceForms = []} = {}) {
   if (keepScroll) rememberScroll();
   const hash = location.hash || '#/funnel';
   const route = routeInfo(hash);
@@ -572,9 +572,14 @@ function renderRoute({force = false, keepScroll = false} = {}) {
   if (route.mode === 'modal') {
     if (!modal.open) modalTrigger = document.activeElement;
     if (!modal.open || force || previous?.name !== route.name || previous?.id !== route.id || previous?.field !== route.field) {
+      const editing = route.name==='settings' && route.id==='data' && previous?.name===route.name && previous?.id===route.id
+        ? $$('form[data-form=google-mail],form[data-form=account-settings],form[data-form=data-settings]',modal)
+          .filter(form=>!replaceForms.includes(form.dataset.form) && (form.dataset.editing==='true' || form.contains(document.activeElement))) : [];
+      const editingFocus = editing.some(form=>form.contains(document.activeElement)) ? document.activeElement : null;
       modal.innerHTML = renderModal(route);
+      for (const form of editing) $('form[data-form="'+form.dataset.form+'"]',modal)?.replaceWith(form);
       if (!modal.open) modal.showModal();
-      $('[autofocus], button, input',modal)?.focus({preventScroll:true});
+      (editingFocus ?? $('[autofocus], button, input',modal))?.focus({preventScroll:true});
     }
   } else if (modal.open) {
     modal.close();
@@ -583,7 +588,7 @@ function renderRoute({force = false, keepScroll = false} = {}) {
   }
   if (base.name === 'drive' && onlineReady) activateRouteDrive(base.id);
 }
-const repaint = () => renderRoute({force:true,keepScroll:true});
+const repaint = ({replaceForms = []} = {}) => renderRoute({force:true,keepScroll:true,replaceForms});
 window.addEventListener('hashchange',renderRoute);
 window.addEventListener('popstate',renderRoute);
 modal.addEventListener('cancel',event => { event.preventDefault(); closeModal(); });
@@ -1071,7 +1076,15 @@ function dataSettingsView() {
     entry('Sender rules (application host = allowed email addresses or exact sender domains)','mailRules',Object.entries(mail?.rules??{}).map(([host,senders])=>host+' = '+senders.join(', ')).join('\n'),{area:true,placeholder:'careers.example.com = confirm@example.com'})+
     '<p class="muted">Codes must match the current application host rule, applicant email and recent challenge. Ambiguous, stale and previously used messages stay for manual review. The mailbox is opened read-only.</p>'+
     '<div class="row"><button type="submit" class="primary">Save account settings</button>'+button('Test saved mailbox connection','mailbox-test')+
-      (mail?.credentialSet?button('Disconnect saved mailbox','mailbox-disconnect',{},'danger'):'')+'</div></form>';
+      (mail?.credentialSet?button('Disconnect saved mailbox','mailbox-disconnect',{},'danger'):'')+'</div></form>'+
+    '<form class="stack" data-form="google-mail"><h3>Connect Gmail with Google</h3><p class="muted">'+
+      (mail?.credentialKind==='googleOAuth'?'Google authorization is saved and refreshes automatically. ':'')+
+      'Use your Google desktop OAuth client, including the one used for PopCleanup. Sign-in uses this tab and returns here. It verifies read-only IMAP access before replacing a saved connection. Save sender rules and enable code retrieval separately.</p>'+
+    entry('Gmail address','googleUsername',mail?.host==='imap.gmail.com'?mail.username:'',{type:'email'})+
+    '<label class="entry"><span>Import Google desktop client JSON (optional)</span><input type="file" name="googleClientFile" data-google-client accept=".json,application/json"></label>'+
+    entry('Google desktop client ID','googleClientId','',{placeholder:'Client ID from the desktop OAuth client'})+
+    '<label class="entry"><span>Google desktop client secret</span><input type="password" name="googleClientSecret" autocomplete="new-password"></label>'+
+    '<p class="muted">Client details and tokens are never saved in browser storage. Authorizing Gmail does not start a workstation run.</p><button type="submit" class="primary">Sign in with Google</button></form>';
 }
 function renderModal(route) {
   if (route.name==='digest') {
@@ -2393,7 +2406,7 @@ const actions={
   },
   'bank-required':()=>{draft('bank').required=!draft('bank').required;save();repaint();},
   'mailbox-test':async()=>{await api('/api/account-settings/test','POST',{},20000);notify('Mailbox connection verified · read-only.');},
-  'mailbox-disconnect':async()=>{setImportSettings({accounts:await api('/api/account-settings','PATCH',{mail:{enabled:false,clearCredential:true}})});repaint();notify('Mailbox disconnected. Stored credential removed.');},
+  'mailbox-disconnect':async()=>{setImportSettings({accounts:await api('/api/account-settings','PATCH',{mail:{enabled:false,clearCredential:true}})});repaint({replaceForms:['account-settings','google-mail']});notify('Mailbox disconnected. Stored credential removed.');},
   'account-copy':async element=>{
     const job=getJob(element.dataset.id);
     const credential=await api(tasksAPI(job.taskId,'/account'),'POST',{operation:'reveal'});
@@ -2467,7 +2480,13 @@ const forms={
     const kedster=endpoint===(importSettings?.kedster?.endpoint??'')?{}:{endpoint};
     if (values.token.trim()) kedster.token=values.token.trim();
     setImportSettings(await api(importSettingsPath,'PATCH',{kedster}));
-    repaint();notify('Kedster connection saved.');
+    repaint({replaceForms:['data-settings']});notify('Kedster connection saved.');
+  },
+  'google-mail':async(form,values)=>{
+    const result=await api('/api/account-settings/google/begin','POST',{username:values.googleUsername.trim(),clientId:values.googleClientId.trim(),clientSecret:values.googleClientSecret.trim()});
+    const destination=new URL(result.url);
+    if (destination.origin!=='https://accounts.google.com' || destination.pathname!=='/o/oauth2/v2/auth') throw Error('The Google sign-in address is invalid.');
+    form.reset();window.location.assign(destination.href);
   },
   'account-settings':async(form,values)=>{
     const hosts=values.signupHosts.split(/[\n,]/).map(value=>value.trim()).filter(Boolean);
@@ -2481,7 +2500,7 @@ const forms={
     if (values.mailPassword) mail.password=values.mailPassword;
     if (values.mailAccessToken) mail.accessToken=values.mailAccessToken;
     const result=await api('/api/account-settings','PATCH',{signup:{enabled:values.signupEnabled==='on',hosts},mail});
-    form.reset();setImportSettings({accounts:result});repaint();notify('Account and verification settings saved. Apply them with Resume on a waiting job.');
+    form.reset();setImportSettings({accounts:result});repaint({replaceForms:['account-settings']});notify('Account and verification settings saved. Apply them with Resume on a waiting job.');
   },
   'csv-text':(form,values)=>{
     const data=draft('csv');data.text=values.text;data.preview=values.text;data.mapping={};save();repaint();
@@ -2561,7 +2580,25 @@ document.addEventListener('input',event=>{
   const input=event.target;
   if (input.id==='board-search') {filterState().query=input.value;save();repaint();return;}
   const form=input.closest('form[data-form]');
-  if (form && input.name && !['general','bridge','rename','data-settings','account-settings'].includes(form.dataset.form)) {draft(formKey(form))[input.name]=input.value;save();}
+  if (form && ['data-settings','account-settings','google-mail'].includes(form.dataset.form)) form.dataset.editing='true';
+  if (form && input.name && !['general','bridge','rename','data-settings','account-settings','google-mail'].includes(form.dataset.form)) {draft(formKey(form))[input.name]=input.value;save();}
+});
+
+document.addEventListener('reset',event=>{ if (event.target.matches('form[data-form]')) delete event.target.dataset.editing; });
+
+document.addEventListener('change',event=>{
+  const input=event.target;
+  if (!input.matches('[data-google-client]')) return;
+  safeAction(async()=>{
+    const file=input.files[0];
+    if (!file) return;
+    if (file.size>32768) throw Error('Use a Google desktop client JSON file smaller than 32 KB.');
+    let client;
+    try {client=JSON.parse(await file.text()).installed;} catch {throw Error('Use a valid Google desktop OAuth client JSON file.');}
+    if (!client || typeof client.client_id!=='string' || typeof client.client_secret!=='string') throw Error('Choose a desktop OAuth client JSON file with client ID and secret.');
+    const form=input.closest('form');form.dataset.editing='true';form.elements.googleClientId.value=client.client_id;form.elements.googleClientSecret.value=client.client_secret;input.value='';
+    notify('Desktop client loaded for this sign-in. Choose Sign in with Google.');
+  });
 });
 document.addEventListener('focusout',event=>{
   if (event.target.name==='url' && event.target.closest('[data-form=add]')) {

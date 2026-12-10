@@ -267,6 +267,7 @@ These were implicit and belong in writing.
 | Throwaway password | IMPLEMENTED | Encrypted task/origin-bound credential; attempt persisted before input; explicit copy action |
 | Reset reminder | IMPLEMENTED | Seven-day reminder after possible attempt; attested reset and retryable encrypted-credential removal |
 | IMAP code capture | IMPLEMENTED - real mailbox configuration and connection check pending | TLS/read-only, sender/recipient/origin and UID checkpoint, expiry/ambiguity/replay limits; `mailbox.test.mjs` |
+| Persistent Google mailbox sign-in | IMPLEMENTED - local desktop client and actual consent pending | Same-tab PKCE callback, encrypted refresh, read-only IMAP verification and revocation; `google-mail-oauth.test.mjs`; `docs/verification/2026-12-09-google-mail-oauth.md` |
 | Session persistence check | NEXT | `account.session_seen_at` |
 | Local vault, rotation | LATER | `account.vault_ref`, `account.rotated_at` |
 

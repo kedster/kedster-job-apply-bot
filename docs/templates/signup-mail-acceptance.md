@@ -5,9 +5,10 @@ Use a new copy of the acceptance record below for each application host. Fixture
 ## Configure once
 
 1. Open Funnel's **Data & API** account settings. Approve the exact application hostname for signup automation. T0 hosts remain read-only.
-2. Configure the mailbox hostname, TLS port, full mailbox username and folder. For Gmail, the IMAP hostname is `imap.gmail.com`, port `993`, and the usual folder is `INBOX`. Enter the provider app password or OAuth access token in the write-only field. Never paste it into this record or chat. OAuth access tokens expire; automatic refresh is not implemented in Funnel.
-3. Add a sender rule for each application hostname, such as `careers.example.test = verify@example.test`. Use the actual sender for that employer. Save, then choose **Test saved mailbox connection**. This test proves connection and folder access, not that a future verification email will match.
-4. Configure the applicant profile email to match the intended account recipient. A generated account keeps its registered username even if the profile later changes.
+2. For Gmail, use **Connect Gmail with Google**. Enter the mailbox address and import the Google **desktop** OAuth client JSON used for PopCleanup, or enter the client ID and client secret locally. Choose **Sign in with Google** and approve the requested authorization. This tab returns to Funnel after read-only IMAP verification; refresh authorization is encrypted and survives restart. Do not send the JSON contents, client secret or tokens in chat. A failed, declined, expired or replaced sign-in keeps the prior connection. If Google later revokes authorization, reconnect.
+3. Alternatively, configure the IMAP hostname, TLS port, full mailbox username and folder, with a provider app password or manually supplied OAuth access token in the write-only field. Gmail uses `imap.gmail.com`, port `993`, usually folder `INBOX`. Manual access tokens expire and do not include automatic refresh. Google sign-in configures these Gmail values automatically.
+4. Add a sender rule for each application hostname, such as `careers.example.test = verify@example.test`. Use the actual sender for that employer. Enable **Retrieve matching verification codes**, save, then choose **Test saved mailbox connection**. This test proves connection and folder access, not that a future verification email will match. Google authorization alone does not enable code retrieval or signup.
+5. Configure the applicant profile email to match the intended account recipient. A generated account keeps its registered username even if the profile later changes.
 
 PopCleanup reference: [walkthrough](https://github.com/kedster/PopCleanup#walkthrough), [OAuth implementation](https://github.com/kedster/PopCleanup/blob/main/oauth.py), [IMAP implementation](https://github.com/kedster/PopCleanup/blob/main/mail_sync.py). Its Google authorization requests the mail scope and authenticates IMAP using XOAUTH2. Its sessions and refresh tokens live in the PopCleanup process; there is no existing Funnel integration or token-sharing API. Logging into Google in Chrome is a separate step from authorizing IMAP. PopCleanup's current source handles archive/receive and cleanup operations; an outbound-mail integration is not established by that source.
 
@@ -62,6 +63,7 @@ Unresolved issues / next action:
 
 ```powershell
 node --test account-automation.test.mjs mailbox.test.mjs
+node --test google-mail-oauth.test.mjs
 node --test --test-name-pattern="manual-login task|mapped required fields|account creation pauses" tasks.test.mjs
 npm test
 ```

@@ -11,7 +11,7 @@
     "apply": "node --env-file-if-exists=.env apply.mjs",
     "collect": "node --env-file-if-exists=.env collector.mjs",
     "start": "node --env-file-if-exists=.env server.mjs",
-    "test": "node --test --test-concurrency=2 --test-timeout=60000 demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs backlog-provenance.test.mjs location-picker.test.mjs account-handoff.test.mjs account-automation.test.mjs mailbox.test.mjs backup.test.mjs manual-confirmation.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
+    "test": "node --test --test-concurrency=2 --test-timeout=60000 demo.test.mjs tasks.test.mjs funnel.test.mjs collector.test.mjs contract.test.mjs login.test.mjs workstation-imports.test.mjs workstation-ops.test.mjs funnel-drive.test.mjs funnel-workflow.test.mjs backlog-provenance.test.mjs location-picker.test.mjs account-handoff.test.mjs account-automation.test.mjs google-mail-oauth.test.mjs mailbox.test.mjs backup.test.mjs manual-confirmation.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs deployment.test.mjs",
     "test:g3": "node --test manual-confirmation.test.mjs",
     "test:workflow": "node --test funnel-workflow.test.mjs",
     "test:contract": "node --test contract.test.mjs claim-gateway.test.mjs extension-runtime.test.mjs extension-migration.test.mjs",

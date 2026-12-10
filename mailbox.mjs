@@ -4,6 +4,7 @@ import { dirname } from 'node:path'
 import { ImapFlow } from 'imapflow'
 import { simpleParser } from 'mailparser'
 import { protectLocalBytes, unprotectLocalBytes } from './login-vault.mjs'
+import { googleGrant, googleTokenRequest, validGoogleCredential } from './google-mail-oauth.mjs'
 
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const hash = value => createHash('sha256').update(value).digest('hex')
@@ -22,7 +23,7 @@ const addresses = value => (value?.value ?? []).flatMap(item => item.group ?? [i
 function validateSaved(saved) {
   fieldsOnly(saved, ['schema', 'revision', 'signup', 'mail', 'consumed'])
   fieldsOnly(saved.signup, ['enabled', 'hosts'])
-  fieldsOnly(saved.mail, ['enabled', 'host', 'port', 'username', 'folder', 'rules', 'credential'])
+  fieldsOnly(saved.mail, ['enabled', 'host', 'port', 'username', 'folder', 'rules', 'credential', 'credentialKind'])
   const mail = saved.mail
   if (saved.schema !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 0 || typeof saved.signup.enabled !== 'boolean' ||
       !Array.isArray(saved.signup.hosts) || saved.signup.hosts.length > 100 || saved.signup.hosts.some(host => !hostName(host)) ||
@@ -33,6 +34,7 @@ function validateSaved(saved) {
       !plain(mail.rules) || Object.keys(mail.rules).length > 100 || Object.entries(mail.rules).some(([host, senders]) =>
         !hostName(host) || !Array.isArray(senders) || !senders.length || senders.length > 20 || senders.some(sender => !email(sender) && !hostName(sender))) ||
       mail.credential !== null && (typeof mail.credential !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(mail.credential) || mail.credential.length > 64 * 1024) ||
+      mail.credentialKind != null && !['password', 'accessToken', 'googleOAuth'].includes(mail.credentialKind) ||
       mail.enabled && (!mail.host || !mail.username.trim() || !mail.credential || !Object.keys(mail.rules).length) ||
       !Array.isArray(saved.consumed) || saved.consumed.length > 1000 || saved.consumed.some(item => !plain(item) || item.schema !== 1 || !/^[0-9a-f]{64}$/.test(item.id ?? '') || typeof item.taskId !== 'string' || !Number.isFinite(Date.parse(item.usedAt)))) {
     throw fail(409, 'Invalid account/mail settings schema.')
@@ -40,8 +42,8 @@ function validateSaved(saved) {
 }
 
 export class Mailbox {
-  constructor({ file, clientFactory = options => new ImapFlow(options), now = Date.now } = {}) {
-    Object.assign(this, { file, clientFactory, now, data: empty(), tail: Promise.resolve(), receipts: new Map(), active: new Set() })
+  constructor({ file, clientFactory = options => new ImapFlow(options), now = Date.now, requestTokens = googleTokenRequest } = {}) {
+    Object.assign(this, { file, clientFactory, now, requestTokens, data: empty(), tail: Promise.resolve(), receipts: new Map(), active: new Set(), refreshes: new Map(), settingsChanged: new AbortController() })
   }
 
   async load() {
@@ -57,7 +59,7 @@ export class Mailbox {
   status() {
     const mail = this.data.mail
     return structuredClone({ schema: 1, revision: this.data.revision, signup: { enabled: this.data.signup.enabled, hosts: this.data.signup.hosts },
-      mail: { enabled: mail.enabled, host: mail.host, port: mail.port, username: mail.username, folder: mail.folder, rules: mail.rules, secure: true, credentialSet: Boolean(mail.credential) } })
+      mail: { enabled: mail.enabled, host: mail.host, port: mail.port, username: mail.username, folder: mail.folder, rules: mail.rules, secure: true, credentialSet: Boolean(mail.credential), credentialKind: mail.credentialKind ?? null } })
   }
   get revision() { return this.data.revision }
 
@@ -67,11 +69,16 @@ export class Mailbox {
     return result
   }
 
-  async save(next) {
+  async save(next, { beforeCommit } = {}) {
     if (!this.file) throw fail(503, 'Persistent account/mail settings are unavailable.')
     const temporary = this.file + '.' + randomUUID() + '.tmp'
     await mkdir(dirname(this.file), { recursive: true })
-    try { await writeFile(temporary, JSON.stringify(next, null, 2), { flag: 'wx' }); await rename(temporary, this.file) }
+    try {
+      beforeCommit?.()
+      await writeFile(temporary, JSON.stringify(next, null, 2), { flag: 'wx' })
+      beforeCommit?.()
+      await rename(temporary, this.file)
+    }
     finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error }) }
     this.data = next
   }
@@ -111,29 +118,108 @@ export class Mailbox {
         for (const key of ['password', 'accessToken']) if (input[key] !== undefined && (typeof input[key] !== 'string' || input[key].length > 8192 || /[\r\n\x00]/.test(input[key]))) throw fail(400, 'Use a valid mailbox credential.')
         if (input.password && input.accessToken) throw fail(400, 'Supply either an app password or an OAuth access token.')
         const binding = JSON.stringify([next.mail.host, next.mail.port, next.mail.username])
-        if (binding !== previousBinding || input.clearCredential === true) next.mail.credential = null
+        if (binding !== previousBinding || input.clearCredential === true) { next.mail.credential = null; next.mail.credentialKind = null }
         const kind = input.password ? 'password' : input.accessToken ? 'accessToken' : null
         if (kind) {
           if (!next.mail.host || !next.mail.username.trim()) throw fail(400, 'Set IMAP host and username before saving a credential.')
           const bytes = Buffer.from(JSON.stringify({ schema: 1, binding, kind, value: input[kind] }))
           try { next.mail.credential = (await protectLocalBytes(bytes)).toString('base64') } finally { bytes.fill(0) }
+          next.mail.credentialKind = kind
         }
         if (next.mail.enabled && (!next.mail.credential || !next.mail.host || !next.mail.username.trim() || !Object.keys(next.mail.rules).length)) throw fail(400, 'Configure mailbox credentials and application-host sender rules before enabling retrieval.')
       }
       next.revision++
       validateSaved(next)
       await this.save(next)
+      this.settingsChanged.abort(); this.settingsChanged = new AbortController()
       for (const operation of this.active) operation.abort(fail(409, 'Mailbox settings changed; the pending lookup was revoked.'))
       this.receipts.clear()
       return this.status()
     })
   }
 
-  async withClient(run, signal) {
+  async encodeGoogle(credential, settings) {
+    const bytes = Buffer.from(JSON.stringify({ schema: 1, binding: JSON.stringify([settings.host, settings.port, settings.username]), ...credential }))
+    try { return (await protectLocalBytes(bytes)).toString('base64') } finally { bytes.fill(0) }
+  }
+
+  async installGoogle(credential, username, revision, signal) {
+    if (!validGoogleCredential(credential)) throw fail(409, 'Invalid Google authorization.')
+    const settings = { ...structuredClone(this.data.mail), host: 'imap.gmail.com', port: 993, username, folder: 'INBOX', credentialKind: 'googleOAuth' }
+    settings.credential = await this.encodeGoogle(credential, settings)
+    await this.withClient(async () => {}, signal, { settings, revision })
+    await this.change(async () => {
+      signal?.throwIfAborted()
+      if (revision !== this.data.revision) throw fail(409, 'Mailbox settings changed; Google authorization was revoked.')
+      const next = structuredClone(this.data)
+      next.mail = settings; next.revision++
+      validateSaved(next)
+      await this.save(next, { beforeCommit: () => signal?.throwIfAborted() })
+      this.settingsChanged.abort(); this.settingsChanged = new AbortController()
+      for (const operation of this.active) operation.abort(fail(409, 'Mailbox settings changed; the pending lookup was revoked.'))
+      this.receipts.clear()
+    })
+  }
+
+  async googleCredential(secret, settings, revision, signal) {
     signal?.throwIfAborted()
-    const settings = structuredClone(this.data.mail)
+    if (!validGoogleCredential(secret)) throw fail(409, 'Replace the invalid Google mailbox authorization.')
+    if (secret.expiresAt > this.now() + 60_000) return secret
+    const key = settings.credential
+    if (this.data.revision !== revision) throw fail(409, 'Mailbox settings changed; token renewal was revoked.')
+    if (this.data.mail.credential !== key) {
+      const current = structuredClone(this.data.mail)
+      const bytes = await unprotectLocalBytes(Buffer.from(current.credential, 'base64'))
+      let newer
+      try { newer = JSON.parse(bytes) } finally { bytes.fill(0) }
+      signal.throwIfAborted()
+      if (this.data.revision !== revision || newer.schema !== 1 || newer.binding !== secret.binding) throw fail(409, 'Mailbox settings changed; token renewal was revoked.')
+      return this.googleCredential(newer, current, revision, signal)
+    }
+    if (!this.refreshes.has(key)) {
+      const renewalSignal = AbortSignal.any([this.settingsChanged.signal, AbortSignal.timeout(15_000)])
+      const renewal = (async () => {
+        const raw = await this.requestTokens({ grant_type: 'refresh_token', client_id: secret.clientId,
+          client_secret: secret.clientSecret, refresh_token: secret.refreshToken }, renewalSignal)
+        renewalSignal.throwIfAborted()
+        const credential = googleGrant(raw, { now: this.now(), previous: secret })
+        const encrypted = await this.encodeGoogle(credential, settings)
+        await this.change(async () => {
+          renewalSignal.throwIfAborted()
+          if (this.data.revision !== revision || this.data.mail.credential !== key) throw fail(409, 'Mailbox settings changed; token renewal was revoked.')
+          const next = structuredClone(this.data)
+          next.mail.credential = encrypted
+          await this.save(next, { beforeCommit: () => renewalSignal.throwIfAborted() })
+        })
+        return { schema: 1, binding: secret.binding, ...credential }
+      })().finally(() => this.refreshes.delete(key))
+      this.refreshes.set(key, renewal)
+    }
+    const renewal = this.refreshes.get(key)
+    if (!signal) return structuredClone(await renewal)
+    return new Promise((resolve, reject) => {
+      const abort = () => { signal.removeEventListener('abort', abort); reject(signal.reason) }
+      signal.addEventListener('abort', abort, { once: true })
+      if (signal.aborted) return abort()
+      renewal.then(result => { signal.removeEventListener('abort', abort); resolve(structuredClone(result)) }, error => {
+        signal.removeEventListener('abort', abort); reject(error)
+      })
+    })
+  }
+
+  close() {
+    this.closed = true
+    this.settingsChanged.abort()
+    for (const operation of this.active) operation.abort()
+    this.receipts.clear()
+  }
+
+  async withClient(run, signal, override = {}) {
+    if (this.closed) throw fail(409, 'The mailbox service is closed.')
+    signal?.throwIfAborted()
+    const settings = structuredClone(override.settings ?? this.data.mail)
     if (!settings.credential || !settings.host || !settings.username) throw fail(409, 'Configure the mailbox credential in Data & API first.')
-    const revision = this.data.revision, operation = new AbortController()
+    const revision = override.revision ?? this.data.revision, operation = new AbortController()
     this.active.add(operation)
     const timeout = AbortSignal.timeout(15_000)
     const combined = AbortSignal.any([...(signal ? [signal] : []), timeout, operation.signal])
@@ -146,12 +232,16 @@ export class Mailbox {
       try { secret = JSON.parse(bytes) } finally { bytes.fill(0) }
       combined.throwIfAborted()
       if (this.data.revision !== revision) throw fail(409, 'Mailbox settings changed before authentication.')
-      if (secret.schema !== 1 || secret.binding !== JSON.stringify([settings.host, settings.port, settings.username]) || !['password', 'accessToken'].includes(secret.kind) || typeof secret.value !== 'string') throw fail(409, 'The mailbox credential belongs to different settings; replace it.')
+      if (secret.schema !== 1 || secret.binding !== JSON.stringify([settings.host, settings.port, settings.username]) || !['password', 'accessToken', 'googleOAuth'].includes(secret.kind) || secret.kind !== 'googleOAuth' && typeof secret.value !== 'string') throw fail(409, 'The mailbox credential belongs to different settings; replace it.')
+      if (secret.kind === 'googleOAuth') secret = await this.googleCredential(secret, settings, revision, combined)
+      combined.throwIfAborted()
+      if (this.data.revision !== revision) throw fail(409, 'Mailbox settings changed before authentication.')
       client = this.clientFactory({ host: settings.host, port: settings.port, secure: true,
-      tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }, auth: { user: settings.username, [secret.kind === 'accessToken' ? 'accessToken' : 'pass']: secret.value },
+      tls: { rejectUnauthorized: true, minVersion: 'TLSv1.2' }, auth: { user: settings.username, [secret.kind === 'password' ? 'pass' : 'accessToken']: secret.kind === 'googleOAuth' ? secret.accessToken : secret.value },
       logger: false, logRaw: false, disableAutoIdle: true, disableCompression: true, disableAutoEnable: true,
       connectionTimeout: 10_000, greetingTimeout: 5000, socketTimeout: 10_000, maxLiteralSize: 128 * 1024, maxResponseSize: 2 * 1024 * 1024, maxLineLength: 128 * 1024 })
       secret.value = null
+      secret.accessToken = null; secret.refreshToken = null; secret.clientSecret = null
       client.on('error', () => {})
       combined.throwIfAborted()
       await client.connect()

@@ -29,6 +29,7 @@ import { LoginVault } from './login-vault.mjs'
 import { LoginWorkflow } from './login-workflow.mjs'
 import { Mailbox } from './mailbox.mjs'
 import { AccountAutomation } from './account-automation.mjs'
+import { GoogleMailOAuth } from './google-mail-oauth.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const MAX_BODY = 256 * 1024
@@ -92,6 +93,8 @@ export const API_DESCRIPTION = {
     'POST /api/tasks/:id/login': 'Record or fill a login in the task’s Chrome tab, or record a signup failure.',
     'GET|PATCH /api/account-settings': 'Configure approved automatic-signup hosts and verified-TLS IMAP with per-application sender rules. Mailbox credentials are encrypted and write-only.',
     'POST /api/account-settings/test': 'Open the configured IMAP mailbox read-only and check its connection.',
+    'POST /api/account-settings/google/begin': '{username, clientId, clientSecret} start a same-window Google desktop authorization with PKCE. Client details stay local; pending authorization expires after ten minutes.',
+    'GET /api/account-settings/google/callback': 'One-use loopback Google return. Verify read-only mailbox access, save encrypted refresh authorization, then return to Data & API.',
     'POST /api/tasks/:id/account': 'Reveal a saved temporary credential on explicit request, or attest that its password was reset and remove the temporary credential.',
     'POST /api/queue/start | pause': 'Start or pause the sequential queue.',
     'GET /api/search-session': 'Current job-site session and application preparation limit.',
@@ -135,7 +138,7 @@ export const API_DESCRIPTION = {
   }
 }
 
-export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, mailClientFactory, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
+export async function createApp({ dataFile, profilePath, draft = draftAnswer, launch, reopenBrowser, checkLink, discover, collect = collectJobs, chromeProfile, aiAssist = false, planner, reportFailure, searchJobs = searchGreenhouse, masterPlanner = planTask, applicationLimit = 5, fieldDelay = 250, emailWait = 90_000, traceRoot, kedsterMcp, discoveryProxies, lookupPosting, manualSearchSession = false, extensionClaims, mailClientFactory, googleTokenRequester, buildSha = process.env.WORKSTATION_BUILD_SHA } = {}) {
   const startedAt = new Date().toISOString()
   const runningBuild = typeof buildSha === 'string' && /^[a-f0-9]{40}$/.test(buildSha) ? buildSha : null
   let searchSessionActive = !manualSearchSession
@@ -174,8 +177,9 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   const login = new LoginWorkflow({ store, vault: new LoginVault(dataFile && resolve(dirname(dataFile), 'login-vault')),
     pageForTask: (id) => runner.taskPage(id), stopTask: (id) => runner.stop(id) })
   runner.login = login
-  const mailbox = new Mailbox({ file: dataFile && resolve(dirname(dataFile), 'account-settings.json'), clientFactory: mailClientFactory })
+  const mailbox = new Mailbox({ file: dataFile && resolve(dirname(dataFile), 'account-settings.json'), clientFactory: mailClientFactory, requestTokens: googleTokenRequester })
   await mailbox.load()
+  const googleMail = new GoogleMailOAuth({ mailbox, requestTokens: googleTokenRequester })
   const accounts = new AccountAutomation({ mailbox, vault: login.vault, store, profilePath: runner.profilePath, privacy: login, verifyWaitMs: emailWait })
   runner.accounts = accounts
   for (const task of store.list()) {
@@ -645,6 +649,23 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   async function route(request, response, url) {
     const { method } = request
     const path = url.pathname
+    if (path === '/api/account-settings/google/begin' && method === 'POST') {
+      const callback = `http://127.0.0.1:${server.address().port}/api/account-settings/google/callback`
+      return send(response, 200, await googleMail.begin(await readBody(request, 16 * 1024), callback))
+    }
+    if (path === '/api/account-settings/google/callback' && method === 'GET') {
+      response.setHeader('Referrer-Policy', 'no-referrer')
+      response.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+      if (url.host !== `127.0.0.1:${server.address().port}`) return send(response, 400, 'Use the original local Google callback.', 'text/plain')
+      try {
+        await googleMail.finish(url.searchParams)
+        response.writeHead(303, { Location: '/#/settings/data', 'Cache-Control': 'no-store' })
+        return response.end()
+      } catch (error) {
+        const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 409
+        return send(response, status, '<!doctype html><title>Google mailbox connection</title><h1>Google connection needs another step</h1><p>Sign-in expired, was declined, or could not verify this mailbox. Your previous connection was kept.</p><p><a href="/#/settings/data">Return to Data &amp; API and retry</a></p>', 'text/html; charset=utf-8')
+      }
+    }
     if (path === '/api/account-settings' && method === 'GET') return send(response, 200, mailbox.status())
     if (path === '/api/account-settings' && method === 'PATCH') return send(response, 200, await mailbox.update(await readBody(request, 64 * 1024)))
     if (path === '/api/account-settings/test' && method === 'POST') return send(response, 200, await mailbox.check())
@@ -924,6 +945,8 @@ export async function createApp({ dataFile, profilePath, draft = draftAnswer, la
   })
 
   const close = async () => {
+    googleMail.close()
+    mailbox.close()
     clearInterval(claimReaper)
     for (const client of clients) client.end()
     clients.clear()
