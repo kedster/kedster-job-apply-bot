@@ -107,6 +107,8 @@ To rerun the native Chrome handoff check, set `KEDSTER_MCP_CHECKOUT` to a Kedste
 
 For an approved HTTP or HTTPS proxy, start the dedicated Chrome with `npm run chrome -- -ProxyServer http://proxy.example:8080` or set `JOB_APPLY_CHROME_PROXY` in the launching PowerShell session. The proxy applies to the entire dedicated Chrome session. Restart that Chrome window to change the setting.
 
+Nikki (Garage Pi) has a Tinyproxy listener on the Pi's `127.0.0.1:8888`. Use an authenticated SSH local forward rather than addressing that loopback listener directly from Windows. The [Nikki proxy workflow](docs/templates/nikki-proxy-workflow.md) records the tunnel, verification and separate discovery/Chrome configuration.
+
 If a CAPTCHA, login, or verification screen appears during preparation, its tab stays open for you while the queue advances. Mouse movement in the active application tab also hands that tab back to you. Use **Continue** on that task when you're ready to resume. A verification email still waiting after `EMAIL_VERIFICATION_WAIT_MS` (default 90000) prompts you to check spam, the address, or the resend option. The workstation prepares at most `APPLICATIONS_PER_HOUR` applications per rolling hour (default 5), including retries. Resuming a handoff uses the original slot. `FIELD_DELAY_MS` controls the interval between fills (default 250). Restart the workstation after changing these settings.
 
 Actions are `open`, `fill`, `click`, `type`, `wait`, `screenshot`, `manual`, and `submit`. A `click` action asks you to perform the action in Chrome. The `submit` action validates the form, leaves the tab open, and sets up confirmation tracking. Task and pacing data are stored under `data/` by default.
